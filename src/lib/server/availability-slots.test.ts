@@ -92,3 +92,40 @@ test('all emitted starts satisfy an independent minute-by-minute occupancy check
     }
   }
 });
+
+test('partial-day unavailable intervals block overlapping slots and allow immediate follow-up starts', () => {
+  const slots = times(generateDynamicSlots(
+    600,
+    840,
+    [],
+    [],
+    45,
+    false,
+    0,
+    [{ start: minutes('10:45'), end: minutes('11:50') }]
+  ));
+  assert.ok(slots.includes('10:00'));
+  assert.ok(!slots.includes('10:15'));
+  assert.ok(!slots.includes('10:45'));
+  assert.ok(!slots.includes('11:45'));
+  assert.ok(slots.includes('11:50'));
+  assert.ok(slots.includes('12:00'));
+  assert.deepEqual(slots, [...slots].sort());
+});
+
+test('multiple unavailable intervals on the same day are all respected', () => {
+  const slots = times(generateDynamicSlots(
+    540,
+    780,
+    [],
+    [],
+    45,
+    false,
+    0,
+    [
+      { start: minutes('09:30'), end: minutes('10:30') },
+      { start: minutes('11:30'), end: minutes('12:30') }
+    ]
+  ));
+  assert.deepEqual(slots, ['10:30', '10:45']);
+});

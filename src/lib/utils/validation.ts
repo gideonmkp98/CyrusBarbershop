@@ -58,3 +58,52 @@ export const appointmentRescheduleSchema = z.object({
   date: dateKeySchema,
   timeSlot: z.string().regex(/^\d{2}:\d{2}$/)
 });
+
+const timeKeySchema = z.string().regex(/^([01]\d|2[0-3]):([0-5]\d)$/, 'Ongeldig tijdstip');
+const optionalTimeKeySchema = z.preprocess(
+  (value) => (value === '' || value === undefined ? null : value),
+  timeKeySchema.nullable()
+).optional();
+
+export const shopClosureCreateSchema = z.object({
+  startDate: dateKeySchema,
+  endDate: dateKeySchema,
+  startTime: optionalTimeKeySchema,
+  endTime: optionalTimeKeySchema,
+  reason: z.string().trim().max(255).optional().default(''),
+  showReason: z.boolean().optional().default(false),
+  confirmConflicts: z.boolean().optional().default(false)
+}).superRefine((data, ctx) => {
+  const hasStart = Boolean(data.startTime);
+  const hasEnd = Boolean(data.endTime);
+  if (hasStart !== hasEnd) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      message: 'Vul zowel een begin- als eindtijd in',
+      path: [hasStart ? 'endTime' : 'startTime']
+    });
+    return;
+  }
+  if (hasStart && hasEnd) {
+    if (data.startDate !== data.endDate) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: 'Afwijkende openingstijden met uren kunnen alleen voor één dag worden ingesteld',
+        path: ['endDate']
+      });
+      return;
+    }
+    if (data.startTime! >= data.endTime!) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: 'De eindtijd moet na de begintijd liggen',
+        path: ['endTime']
+      });
+    }
+  }
+});
+
+export const shopClosureUpdateSchema = z.object({
+  id: z.number().int().positive(),
+  showReason: z.boolean()
+});

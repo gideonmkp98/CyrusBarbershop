@@ -17,14 +17,18 @@ export function generateDynamicSlots(
   blockedTimes: string[],
   serviceDuration: number,
   isToday: boolean,
-  currentTimeMinutes: number
+  currentTimeMinutes: number,
+  unavailableIntervals: Array<{ start: number; end: number }> = []
 ): { time: string; available: boolean }[] {
   if (!Number.isFinite(serviceDuration) || serviceDuration <= 0) return [];
 
-  const occupied = appointments.map(appointment => {
-    const start = timeToMinutes(appointment.timeSlot);
-    return { start, end: start + appointment.duration };
-  });
+  const occupied = [
+    ...appointments.map(appointment => {
+      const start = timeToMinutes(appointment.timeSlot);
+      return { start, end: start + appointment.duration };
+    }),
+    ...unavailableIntervals.filter(interval => interval.end > interval.start)
+  ];
   const blocked = new Set(blockedTimes.map(timeToMinutes));
   const candidates = new Set<number>();
 

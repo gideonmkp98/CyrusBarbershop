@@ -1,5 +1,6 @@
+import { formatDateKey, formatTimeKey } from '$lib/server/scheduling';
 import { db } from '$lib/server/db/index';
-import { appointments, services, staffTimeOff, users } from '$lib/server/db/schema';
+import { appointments, services, shopClosures, staffTimeOff, users } from '$lib/server/db/schema';
 import { eq, desc, and, sql, isNull } from 'drizzle-orm';
 import { appointmentStaffScope } from '$lib/server/appointment-scope';
 import type { PageServerLoad, Actions } from './$types';
@@ -102,7 +103,15 @@ export const load: PageServerLoad = async ({ locals }) => {
     .innerJoin(users, eq(staffTimeOff.staffId, users.id))
     .where(and(...timeOffConditions));
 
+  const closures = await db.select().from(shopClosures).orderBy(shopClosures.startDate, shopClosures.startTime);
   return {
+    closures: closures.map((c) => ({
+      id: c.id,
+      startDate: formatDateKey(c.startDate),
+      endDate: formatDateKey(c.endDate),
+      startTime: formatTimeKey(c.startTime),
+      endTime: formatTimeKey(c.endTime)
+    })),
     appointments: formattedAppointments,
     services: allServices,
     staff: allStaff,

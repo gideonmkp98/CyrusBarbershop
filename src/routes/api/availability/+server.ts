@@ -1,7 +1,7 @@
 import { db } from '$lib/server/db/index';
 import { openingHours, appointments, appointmentAddOns, blockedTimes, staffSchedules, users, services } from '$lib/server/db/schema';
 import { eq, and, ne, sql, inArray, isNull } from 'drizzle-orm';
-import { isStaffUnavailable } from '$lib/server/scheduling';
+import { getShopClosureWindows, isStaffUnavailable } from '$lib/server/scheduling';
 import { generateDynamicSlots, timeToMinutes } from '$lib/server/availability-slots';
 import type { RequestHandler } from './$types';
 
@@ -94,6 +94,13 @@ export const GET: RequestHandler = async ({ url, locals }) => {
   const businessCloseTime = businessHours[0].closeTime;
   const businessOpenMins = timeToMinutes(businessOpenTime);
   const businessCloseMins = timeToMinutes(businessCloseTime);
+
+  const shopClosure = await getShopClosureWindows(dateStr);
+  if (shopClosure.fullDay) {
+    return new Response(JSON.stringify({ date: dateStr, slots: [], closed: true }), {
+      headers: { 'Content-Type': 'application/json' }
+    });
+  }
 
   // Get global blocked times
   const blocked = await db
@@ -188,7 +195,8 @@ export const GET: RequestHandler = async ({ url, locals }) => {
         globalBlockedTimes,
         serviceDuration,
         isToday,
-        currentTimeMinutes
+        currentTimeMinutes,
+        shopClosure.intervals
       );
 
       // Add this barber to available slots
@@ -298,7 +306,8 @@ export const GET: RequestHandler = async ({ url, locals }) => {
       globalBlockedTimes,
       serviceDuration,
       isToday,
-      currentTimeMinutes
+      currentTimeMinutes,
+      shopClosure.intervals
     );
 
 
@@ -315,7 +324,8 @@ export const GET: RequestHandler = async ({ url, locals }) => {
     globalBlockedTimes,
     serviceDuration,
     isToday,
-    currentTimeMinutes
+    currentTimeMinutes,
+    shopClosure.intervals
   );
 
   return new Response(JSON.stringify({ date: dateStr, slots }), {

@@ -16,6 +16,16 @@
     text: string;
   };
 
+  type ShopClosure = {
+    id: number;
+    startDate: string;
+    endDate: string;
+    startTime: string | null;
+    endTime: string | null;
+    reason: string | null;
+  };
+
+  let closures = $state<ShopClosure[]>([]);
   let openingHours = $state<OpeningHour[]>([]);
   let loaded = $state(false);
 
@@ -28,6 +38,7 @@
         if (res.ok) {
           const data = await res.json();
           openingHours = data.hours || [];
+          closures = data.closures || [];
           loaded = true;
         }
       } catch (e) {
@@ -73,6 +84,15 @@
   }
 
   let displayHours = $derived(formatHours(openingHours));
+  function formatClosureShort(c: ShopClosure): string {
+    const fmt = (value: string) =>
+      new Date(`${value}T00:00:00`).toLocaleDateString('nl-NL', { day: 'numeric', month: 'short' });
+    const when = c.startDate === c.endDate ? fmt(c.startDate) : `${fmt(c.startDate)} – ${fmt(c.endDate)}`;
+    return c.startTime && c.endTime
+      ? `${when}: Gesloten ${c.startTime.slice(0, 5)}–${c.endTime.slice(0, 5)}`
+      : `${when}: Gesloten`;
+  }
+
 </script>
 
 <footer class="bg-black border-t border-gold-500/10">
@@ -93,6 +113,9 @@
           <span class="font-body text-label text-gold-500">OPENINGSTIJDEN</span>
           {#each displayHours as group}
             <a href="/contact" class="font-display text-caption text-bone-muted hover:text-bone transition-colors">{group.label}: {group.text}</a>
+          {/each}
+          {#each closures.slice(0, 2) as closure (closure.id)}
+            <a href="/contact" class="font-display text-xs tracking-[0.14em] uppercase py-0.5 text-gold-500/80 hover:text-gold-400 transition-colors">{formatClosureShort(closure)}</a>
           {/each}
         </div>
         <div class="flex flex-col gap-3">

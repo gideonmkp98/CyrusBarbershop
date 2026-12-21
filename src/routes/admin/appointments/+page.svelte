@@ -945,6 +945,7 @@
   <WeekCalendar
     appointments={filteredAppointments}
     staff={data.staff}
+    closures={data.closures}
     timeOff={allTimeOff}
     onSelect={openDetail}
     onStatusChange={updateStatus}
