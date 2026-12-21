@@ -102,3 +102,15 @@ export const appointmentAddOns = mysqlTable('appointment_add_ons', {
   price: decimal('price', { precision: 10, scale: 2 }).notNull(),
   duration: int('duration').notNull()
 });
+
+export const shopClosures = mysqlTable('shop_closures', {
+  id: int('id').primaryKey().autoincrement(),
+  startDate: date('start_date').notNull(),
+  endDate: date('end_date').notNull(),
+  startTime: time('start_time'),
+  endTime: time('end_time'),
+  reason: varchar('reason', { length: 255 }),
+  showReason: boolean('show_reason').notNull().default(false),
+  createdBy: int('created_by').references(() => users.id, { onDelete: 'set null' }),
+  createdAt: timestamp('created_at').notNull().defaultNow()
+});

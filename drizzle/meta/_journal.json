@@ -43,6 +43,13 @@
       "when": 1791233428678,
       "tag": "0005_user_soft_delete",
       "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "5",
+      "when": 1797852093010,
+      "tag": "0006_shop_closures",
+      "breakpoints": true
     }
   ]
 }

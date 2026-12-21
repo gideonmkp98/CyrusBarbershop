@@ -35,6 +35,16 @@
     class: string;
   };
 
+  type ShopClosure = {
+    id: number;
+    startDate: string;
+    endDate: string;
+    startTime: string | null;
+    endTime: string | null;
+    reason: string | null;
+  };
+
+  let closures = $state<ShopClosure[]>([]);
   let openingHours = $state<OpeningHour[]>([]);
   let hoursLoaded = $state(false);
 
@@ -51,6 +61,7 @@
         if (res.ok) {
           const data = await res.json();
           openingHours = data.hours || [];
+          closures = data.closures || [];
           hoursLoaded = true;
         }
       } catch (e) {
@@ -141,6 +152,26 @@
       submitting = false;
     }
   }
+  function formatClosureDate(value: string) {
+    return new Date(`${value}T00:00:00`).toLocaleDateString('nl-NL', {
+      day: 'numeric',
+      month: 'short'
+    });
+  }
+
+  function formatClosureWhen(c: ShopClosure) {
+    return c.startDate === c.endDate
+      ? formatClosureDate(c.startDate)
+      : `${formatClosureDate(c.startDate)} – ${formatClosureDate(c.endDate)}`;
+  }
+
+  function formatClosureStatus(c: ShopClosure) {
+    if (c.startTime && c.endTime) {
+      return `Gesloten ${c.startTime.slice(0, 5)} – ${c.endTime.slice(0, 5)}`;
+    }
+    return 'Gesloten';
+  }
+
 </script>
 
 <section id="contact" class="py-section bg-surface">
@@ -222,6 +253,19 @@
               </div>
             {/each}
           </div>
+          {#if closures.length > 0}
+            <div class="mt-8 pt-6 border-t border-gold-500/15 space-y-3">
+              <span class="block font-body text-label text-gold-500 uppercase">Afwijkende openingstijden</span>
+              {#each closures as closure (closure.id)}
+                <div class="flex flex-wrap justify-between items-baseline gap-x-4 gap-y-1 font-body text-xs">
+                  <span class="text-bone">
+                    {formatClosureWhen(closure)}{closure.reason ? ` (${closure.reason})` : ''}
+                  </span>
+                  <span class="whitespace-nowrap text-gold-500/90 uppercase">{formatClosureStatus(closure)}</span>
+                </div>
+              {/each}
+            </div>
+          {/if}
         </div>
       </div>
 

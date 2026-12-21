@@ -26,9 +26,19 @@
 
   let calMonthYear = $derived(new Date(calYear, calMonth).toLocaleDateString('nl-NL', { month: 'long', year: 'numeric' }).toUpperCase());
 
+  type ShopClosure = {
+    id: number;
+    startDate: string;
+    endDate: string;
+    startTime: string | null;
+    endTime: string | null;
+    reason: string | null;
+  };
+
   // Track which days the selected barber works (1=Mon, 7=Sun)
   let workingDays = $state<Set<number>>(new Set([1, 2, 3, 4, 5, 6])); // Default: Mon-Sat
   let businessWorkingDays = $state<Set<number>>(new Set([1, 2, 3, 4, 5, 6])); // Default: Mon-Sat
+  let shopClosures = $state<ShopClosure[]>([]);
   let loadingWorkingDays = $state(false);
 
   // Track fully booked days when "no preference" is selected
@@ -70,6 +80,7 @@
           .map((h: any) => h.dayOfWeek);
 
         businessWorkingDays = new Set(openDays.length > 0 ? openDays : []);
+        shopClosures = data.closures || [];
 
         if (selectedStaffId === null) {
           workingDays = new Set(businessWorkingDays);
@@ -122,6 +133,13 @@
       const dayStr = String(d).padStart(2, '0');
       const dateStr = `${yearStr}-${monthStr}-${dayStr}`;
 
+      const isShopClosedFullDay = shopClosures.some(
+        (c) => !c.startTime && !c.endTime && c.startDate <= dateStr && c.endDate >= dateStr
+      );
+      if (isShopClosedFullDay) {
+        continue;
+      }
+
       try {
         const res = await fetch(`/api/availability?date=${dateStr}&allBarbers=true`);
         if (res.ok) {
@@ -139,7 +157,23 @@
     fullyBookedDays = bookedDays;
   }
 
-  let calendarDays = $derived(buildCalendarDays(calMonth, calYear, selectedDate, workingDays, fullyBookedDays, selectedStaffId));
+  let calendarDays = $derived(buildCalendarDays(calMonth, calYear, selectedDate, workingDays, fullyBookedDays, selectedStaffId, shopClosures));
+
+  let monthClosures = $derived.by(() => {
+    const monthStart = `${calYear}-${String(calMonth + 1).padStart(2, '0')}-01`;
+    const lastDay = new Date(calYear, calMonth + 1, 0).getDate();
+    const monthEnd = `${calYear}-${String(calMonth + 1).padStart(2, '0')}-${String(lastDay).padStart(2, '0')}`;
+    return shopClosures.filter((c) => c.startDate <= monthEnd && c.endDate >= monthStart);
+  });
+
+  function formatClosureLabel(c: ShopClosure): string {
+    const fmt = (value: string) =>
+      new Date(`${value}T00:00:00`).toLocaleDateString('nl-NL', { day: 'numeric', month: 'short' });
+    const when = c.startDate === c.endDate ? fmt(c.startDate) : `${fmt(c.startDate)} – ${fmt(c.endDate)}`;
+    const timePart = c.startTime && c.endTime ? ` (${c.startTime.slice(0, 5)}–${c.endTime.slice(0, 5)})` : '';
+    const reasonPart = c.reason ? ` – ${c.reason}` : '';
+    return `${when}: Gesloten${timePart}${reasonPart}`;
+  }
 
   function buildCalendarDays(
     month: number,
@@ -147,7 +181,8 @@
     selDate: Date | null,
     workingDaysSet: Set<number>,
     fullyBookedSet: Set<string>,
-    staffId: number | null
+    staffId: number | null,
+    closuresList: ShopClosure[]
   ): CalendarDay[] {
     const firstDay = new Date(year, month, 1).getDay();
     const daysInMonth = new Date(year, month + 1, 0).getDate();
@@ -168,11 +203,14 @@
       // Check if fully booked (only for "no preference" mode)
       const dateStr = `${year}-${String(month + 1).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
       const isFullyBooked = staffId === null && fullyBookedSet.has(dateStr);
+      const isShopClosed = closuresList.some(
+        (c) => !c.startTime && !c.endTime && c.startDate <= dateStr && c.endDate >= dateStr
+      );
 
       days.push({
         day: d,
         date,
-        disabled: isPast || isBeyondBookingWindow || isNotWorkingDay || isFullyBooked,
+        disabled: isPast || isBeyondBookingWindow || isNotWorkingDay || isFullyBooked || isShopClosed,
         selected: selDate !== null && selDate.getDate() === d && selDate.getMonth() === month && selDate.getFullYear() === year,
         fullyBooked: isFullyBooked
       });
@@ -216,6 +254,14 @@
       {/if}
     {/each}
   </div>
+  {#if monthClosures.length > 0}
+    <div class="mt-4 pt-3 border-t border-white/5 space-y-1">
+      <span class="block font-body text-[11px] uppercase tracking-wider text-gold-500">Afwijkende openingstijden</span>
+      {#each monthClosures as closure (closure.id)}
+        <p class="font-body text-xs text-bone-muted">{formatClosureLabel(closure)}</p>
+      {/each}
+    </div>
+  {/if}
 </div>
 
 <style>

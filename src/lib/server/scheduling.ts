@@ -6,6 +6,7 @@ import {
   blockedTimes,
   openingHours,
   services,
+  shopClosures,
   staffSchedules,
   staffTimeOff,
   users
@@ -39,6 +40,10 @@ export class SchedulingError extends Error {
 export function formatDateKey(value: Date | string): string {
   if (typeof value === 'string') return value.slice(0, 10);
   return `${value.getFullYear()}-${String(value.getMonth() + 1).padStart(2, '0')}-${String(value.getDate()).padStart(2, '0')}`;
+}
+
+export function formatTimeKey(value: string | null | undefined): string | null {
+  return value ? value.slice(0, 5) : null;
 }
 
 export function parseDateKey(value: string): Date {
@@ -80,6 +85,42 @@ function isWithinBookingWindow(date: Date): boolean {
   return date >= today && date <= maxDate;
 }
 
+function resolveAbsenceWindows(rows: Array<{ startTime: string | null; endTime: string | null }>): {
+  fullDay: boolean;
+  intervals: Array<{ start: number; end: number }>;
+} {
+  if (rows.length === 0) return { fullDay: false, intervals: [] };
+  if (rows.some((row) => !row.startTime || !row.endTime)) {
+    return { fullDay: true, intervals: [] };
+  }
+  return {
+    fullDay: false,
+    intervals: rows.map((row) => ({
+      start: timeToMinutes(row.startTime!),
+      end: timeToMinutes(row.endTime!)
+    }))
+  };
+}
+
+export async function getShopClosureWindows(
+  date: string,
+  database: Database = db
+): Promise<{ fullDay: boolean; intervals: Array<{ start: number; end: number }> }> {
+  const rows = await database
+    .select({
+      id: shopClosures.id,
+      startTime: shopClosures.startTime,
+      endTime: shopClosures.endTime
+    })
+    .from(shopClosures)
+    .where(and(
+      sql`${shopClosures.startDate} <= ${date}`,
+      sql`${shopClosures.endDate} >= ${date}`
+    ));
+
+  return resolveAbsenceWindows(rows);
+}
+
 export async function isStaffUnavailable(
   staffId: number,
   date: string,
@@ -99,13 +140,21 @@ export async function isStaffUnavailable(
   return rows.length > 0;
 }
 
-export async function findTimeOffConflicts(
-  staffId: number,
+async function findScheduleConflicts(
+  staffId: number | null,
   startDate: string,
   endDate: string,
+  timeRange?: { startTime?: string | null; endTime?: string | null },
   database: Database = db
 ): Promise<TimeOffConflict[]> {
   validateDateRange(startDate, endDate);
+
+  const conditions: any[] = [
+    ne(appointments.status, 'cancelled'),
+    sql`${appointments.date} >= ${startDate}`,
+    sql`${appointments.date} <= ${endDate}`
+  ];
+  if (staffId !== null) conditions.push(eq(appointments.staffId, staffId));
 
   const rows = await database
     .select({
@@ -114,19 +163,60 @@ export async function findTimeOffConflicts(
       timeSlot: appointments.timeSlot,
       clientName: appointments.clientName,
       serviceName: services.name,
+      serviceDuration: services.duration,
       status: appointments.status
     })
     .from(appointments)
     .innerJoin(services, eq(appointments.serviceId, services.id))
-    .where(and(
-      eq(appointments.staffId, staffId),
-      ne(appointments.status, 'cancelled'),
-      sql`${appointments.date} >= ${startDate}`,
-      sql`${appointments.date} <= ${endDate}`
-    ))
+    .where(and(...conditions))
     .orderBy(appointments.date, appointments.timeSlot);
 
-  return rows.map((row: any) => ({ ...row, date: formatDateKey(row.date) }));
+  let filtered = rows;
+  if (timeRange?.startTime && timeRange?.endTime && rows.length > 0) {
+    const offStart = timeToMinutes(timeRange.startTime);
+    const offEnd = timeToMinutes(timeRange.endTime);
+    const addOnRows = await database
+      .select({
+        appointmentId: appointmentAddOns.appointmentId,
+        duration: appointmentAddOns.duration
+      })
+      .from(appointmentAddOns)
+      .where(inArray(appointmentAddOns.appointmentId, rows.map((row: any) => row.id)));
+
+    const addOnDurations = new Map<number, number>();
+    for (const addOn of addOnRows) {
+      addOnDurations.set(addOn.appointmentId, (addOnDurations.get(addOn.appointmentId) ?? 0) + addOn.duration);
+    }
+
+    filtered = rows.filter((row: any) => {
+      const apptStart = timeToMinutes(row.timeSlot);
+      const totalDuration = (row.serviceDuration ?? 30) + (addOnDurations.get(row.id) ?? 0);
+      return hasOverlap(apptStart, apptStart + totalDuration, offStart, offEnd);
+    });
+  }
+
+  return filtered.map(({ serviceDuration: _serviceDuration, ...row }: any) => ({
+    ...row,
+    date: formatDateKey(row.date)
+  }));
+}
+
+export async function findTimeOffConflicts(
+  staffId: number,
+  startDate: string,
+  endDate: string,
+  database: Database = db
+): Promise<TimeOffConflict[]> {
+  return findScheduleConflicts(staffId, startDate, endDate, undefined, database);
+}
+
+export async function findShopClosureConflicts(
+  startDate: string,
+  endDate: string,
+  timeRange?: { startTime?: string | null; endTime?: string | null },
+  database: Database = db
+): Promise<TimeOffConflict[]> {
+  return findScheduleConflicts(null, startDate, endDate, timeRange, database);
 }
 
 async function validateStaffSlot(
@@ -265,6 +355,14 @@ export async function validateAppointmentConfiguration(
   if (!hours[0]) throw new SchedulingError('De zaak is gesloten op deze dag', 409, 'CLOSED');
   if (startMinutes < timeToMinutes(hours[0].openTime) || endMinutes > timeToMinutes(hours[0].closeTime)) {
     throw new SchedulingError('Dit moment valt buiten de openingstijden', 409, 'OUTSIDE_OPENING_HOURS');
+  }
+
+  const shopClosure = await getShopClosureWindows(input.date, database);
+  if (shopClosure.fullDay) {
+    throw new SchedulingError('De zaak is gesloten op deze dag', 409, 'SHOP_CLOSED');
+  }
+  if (shopClosure.intervals.some((window) => hasOverlap(startMinutes, endMinutes, window.start, window.end))) {
+    throw new SchedulingError('De zaak is gesloten op dit tijdstip', 409, 'SHOP_CLOSED');
   }
 
   const blocked = await database

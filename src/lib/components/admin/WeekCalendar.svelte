@@ -14,6 +14,7 @@
   interface Props {
     appointments: Appointment[];
     staff: { id: number; displayName: string }[];
+    closures: { id: number; startDate: string; endDate: string; startTime: string | null; endTime: string | null }[];
     timeOff?: { id: number; staffId: number; startDate: string; endDate: string; reason?: string | null; employeeName: string }[];
     onSelect: (appt: Appointment) => void;
     onStatusChange: (id: number, status: string) => void;
@@ -21,7 +22,7 @@
     isLoading?: boolean;
   }
 
-  let { appointments, staff, timeOff = [], onSelect, onStatusChange, onWeekChange, isLoading = false }: Props = $props();
+  let { appointments, staff, closures, timeOff = [], onSelect, onStatusChange, onWeekChange, isLoading = false }: Props = $props();
 
   // Tooltip state
   let tooltipText = $state('');
@@ -80,7 +81,8 @@
       const dayTimeOff = timeOff.filter((entry) => entry.startDate <= dateKey && entry.endDate >= dateKey);
       // Sort by time
       dayAppointments.sort((a, b) => a.timeSlot.localeCompare(b.timeSlot));
-      return { date, dateKey, dayName: dayNames[i], appointments: dayAppointments, timeOff: dayTimeOff };
+      const dayClosures = closures.filter((c) => c.startDate <= dateKey && dateKey <= c.endDate);
+      return { date, dateKey, dayClosures, dayName: dayNames[i], appointments: dayAppointments, timeOff: dayTimeOff };
     })
   );
 
@@ -173,7 +175,7 @@
        7-day columns stay usable instead of collapsing -->
   <div class="overflow-x-auto -mx-1 px-1">
     <div class="grid grid-cols-7 gap-2 min-w-[680px]">
-    {#each weekDays as { date, dayName, appointments: dayAppointments, timeOff: dayTimeOff }}
+    {#each weekDays as { date, dayClosures, dayName, appointments: dayAppointments, timeOff: dayTimeOff }}
       <div class="min-h-[400px] bg-surface-base border border-white/5 flex flex-col">
         <!-- Day header -->
         <div class="p-3 border-b border-white/5 text-center {isToday(date) ? 'bg-gold-500/10' : ''}">
@@ -183,6 +185,14 @@
 
         <!-- Appointments -->
         <div class="flex-1 p-2 space-y-2 overflow-y-auto">
+          {#each dayClosures as closure (closure.id)}
+            <div class="border border-gold-500/30 p-2 font-body text-xs text-gold-500">
+              Gesloten
+              {#if closure.startTime && closure.endTime}
+                {closure.startTime}–{closure.endTime}
+              {/if}
+            </div>
+          {/each}
           {#each dayTimeOff as entry (entry.id)}
             <div class="border border-amber-400/20 bg-amber-400/8 p-2">
               <div class="font-body text-[11px] uppercase text-amber-300">Afwezig</div>
@@ -190,7 +200,7 @@
               {#if entry.reason}<div class="truncate font-body text-[11px] text-bone-muted">{entry.reason}</div>{/if}
             </div>
           {/each}
-          {#if dayAppointments.length === 0 && dayTimeOff.length === 0}
+          {#if dayAppointments.length === 0 && dayTimeOff.length === 0 && dayClosures.length === 0}
             <div class="text-center py-8 text-bone-muted/40 text-xs font-body">Geen afspraken</div>
           {:else}
             {#each dayAppointments as appt}
