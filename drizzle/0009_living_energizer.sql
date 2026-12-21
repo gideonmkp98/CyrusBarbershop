@@ -1,0 +1,1 @@
+ALTER TABLE `shop_closures` ADD `show_reason` boolean DEFAULT false NOT NULL;

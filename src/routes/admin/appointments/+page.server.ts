@@ -1,12 +1,23 @@
 import { db } from '$lib/server/db/index';
-import { appointments, services, staffTimeOff, users } from '$lib/server/db/schema';
-import { eq, desc, and, sql, isNull } from 'drizzle-orm';
+import {
+  appointments,
+  appointmentAddOns,
+  clients,
+  openingHours,
+  services,
+  shopClosures,
+  staffSchedules,
+  staffTimeOff,
+  users
+} from '$lib/server/db/schema';
+import { eq, desc, and, sql, isNull, inArray, isNotNull } from 'drizzle-orm';
 import { appointmentStaffScope } from '$lib/server/appointment-scope';
+import { formatDateKey, formatTimeKey } from '$lib/server/scheduling';
 import type { PageServerLoad, Actions } from './$types';
 
 const PAGE_SIZE = 50;
 
-export const load: PageServerLoad = async ({ locals }) => {
+export const load: PageServerLoad = async ({ locals, url }) => {
   const staffScope = appointmentStaffScope(locals.user);
 
   // Haal de meest recente afspraken (pagina 1)
@@ -15,10 +26,13 @@ export const load: PageServerLoad = async ({ locals }) => {
       id: appointments.id,
       date: appointments.date,
       timeSlot: appointments.timeSlot,
-      clientName: appointments.clientName,
-      clientEmail: appointments.clientEmail,
-      clientPhone: appointments.clientPhone,
+      clientId: appointments.clientId,
+      clientName: sql<string>`COALESCE(${clients.name}, ${appointments.clientName})`,
+      clientEmail: sql<string>`CASE WHEN ${clients.id} IS NOT NULL THEN COALESCE(${clients.email}, '') ELSE ${appointments.clientEmail} END`,
+      clientPhone: sql<string | null>`CASE WHEN ${clients.id} IS NOT NULL THEN ${clients.phone} ELSE ${appointments.clientPhone} END`,
+      clientNotes: clients.notes,
       serviceName: services.name,
+      duration: services.duration,
       status: appointments.status,
       barberName: users.displayName,
       staffId: appointments.staffId,
@@ -27,6 +41,7 @@ export const load: PageServerLoad = async ({ locals }) => {
     .from(appointments)
     .innerJoin(services, eq(appointments.serviceId, services.id))
     .leftJoin(users, eq(appointments.staffId, users.id))
+    .leftJoin(clients, eq(appointments.clientId, clients.id))
     .$dynamic();
 
   if (staffScope) {
@@ -46,9 +61,24 @@ export const load: PageServerLoad = async ({ locals }) => {
     nextCursor = lastItem ? String(lastItem.id) : null;
   }
 
+  const addOnDurations = new Map<number, number>();
+  if (appointmentsResult.length > 0) {
+    const addOnRows = await db
+      .select({
+        appointmentId: appointmentAddOns.appointmentId,
+        duration: appointmentAddOns.duration
+      })
+      .from(appointmentAddOns)
+      .where(inArray(appointmentAddOns.appointmentId, appointmentsResult.map((a) => a.id)));
+    for (const row of addOnRows) {
+      addOnDurations.set(row.appointmentId, (addOnDurations.get(row.appointmentId) ?? 0) + row.duration);
+    }
+  }
+
   // Format dates to YYYY-MM-DD strings
   const formattedAppointments = appointmentsResult.map(apt => ({
     ...apt,
+    duration: (apt.duration ?? 30) + (addOnDurations.get(apt.id) ?? 0),
     date: apt.date instanceof Date
       ? `${apt.date.getFullYear()}-${String(apt.date.getMonth() + 1).padStart(2, '0')}-${String(apt.date.getDate()).padStart(2, '0')}`
       : apt.date
@@ -95,6 +125,8 @@ export const load: PageServerLoad = async ({ locals }) => {
       staffId: staffTimeOff.staffId,
       startDate: staffTimeOff.startDate,
       endDate: staffTimeOff.endDate,
+      startTime: staffTimeOff.startTime,
+      endTime: staffTimeOff.endTime,
       reason: staffTimeOff.reason,
       employeeName: users.displayName
     })
@@ -102,14 +134,96 @@ export const load: PageServerLoad = async ({ locals }) => {
     .innerJoin(users, eq(staffTimeOff.staffId, users.id))
     .where(and(...timeOffConditions));
 
+  const activeOpeningHours = await db
+    .select({
+      dayOfWeek: openingHours.dayOfWeek,
+      openTime: openingHours.openTime,
+      closeTime: openingHours.closeTime
+    })
+    .from(openingHours)
+    .where(eq(openingHours.isActive, true));
+
+  const activeStaffSchedules = await db
+    .select({
+      staffId: staffSchedules.staffId,
+      dayOfWeek: staffSchedules.dayOfWeek,
+      openTime: staffSchedules.openTime,
+      closeTime: staffSchedules.closeTime
+    })
+    .from(staffSchedules)
+    .where(and(
+      eq(staffSchedules.isActive, true),
+      isNotNull(staffSchedules.openTime),
+      isNotNull(staffSchedules.closeTime)
+    ));
+
+  const allShopClosures = await db
+    .select({
+      id: shopClosures.id,
+      startDate: shopClosures.startDate,
+      endDate: shopClosures.endDate,
+      startTime: shopClosures.startTime,
+      endTime: shopClosures.endTime,
+      reason: shopClosures.reason
+    })
+    .from(shopClosures);
+
+  const clientIdParam = url.searchParams.get('clientId');
+  let preselectedClient: {
+    id: number;
+    name: string;
+    email: string | null;
+    phone: string | null;
+    notes: string | null;
+  } | null = null;
+  if (clientIdParam && /^\d+$/.test(clientIdParam)) {
+    const parsedClientId = Number.parseInt(clientIdParam, 10);
+    if (parsedClientId > 0) {
+      const clientRows = await db
+        .select({
+          id: clients.id,
+          name: clients.name,
+          email: clients.email,
+          phone: clients.phone,
+          notes: clients.notes
+        })
+        .from(clients)
+        .where(eq(clients.id, parsedClientId))
+        .limit(1);
+      preselectedClient = clientRows[0] ?? null;
+    }
+  }
+
   return {
     appointments: formattedAppointments,
     services: allServices,
     staff: allStaff,
+    preselectedClient,
+    openingHours: activeOpeningHours.map((h) => ({
+      dayOfWeek: h.dayOfWeek,
+      openTime: formatTimeKey(h.openTime)!,
+      closeTime: formatTimeKey(h.closeTime)!
+    })),
+    staffSchedules: activeStaffSchedules.map((s) => ({
+      staffId: s.staffId,
+      dayOfWeek: s.dayOfWeek,
+      openTime: formatTimeKey(s.openTime)!,
+      closeTime: formatTimeKey(s.closeTime)!
+    })),
+    shopClosures: allShopClosures.map((c) => ({
+      id: c.id,
+      startDate: formatDateKey(c.startDate),
+      endDate: formatDateKey(c.endDate),
+      startTime: formatTimeKey(c.startTime),
+      endTime: formatTimeKey(c.endTime),
+      reason: c.reason ?? null
+    })),
     timeOff: approvedTimeOff.map((entry) => ({
       ...entry,
       startDate: entry.startDate instanceof Date ? `${entry.startDate.getFullYear()}-${String(entry.startDate.getMonth() + 1).padStart(2, '0')}-${String(entry.startDate.getDate()).padStart(2, '0')}` : entry.startDate,
-      endDate: entry.endDate instanceof Date ? `${entry.endDate.getFullYear()}-${String(entry.endDate.getMonth() + 1).padStart(2, '0')}-${String(entry.endDate.getDate()).padStart(2, '0')}` : entry.endDate
+      endDate: entry.endDate instanceof Date ? `${entry.endDate.getFullYear()}-${String(entry.endDate.getMonth() + 1).padStart(2, '0')}-${String(entry.endDate.getDate()).padStart(2, '0')}` : entry.endDate,
+      startTime: formatTimeKey(entry.startTime),
+      endTime: formatTimeKey(entry.endTime)
     })),
     nextCursor,
     hasMore

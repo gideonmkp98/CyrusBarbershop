@@ -253,7 +253,9 @@
               <div class="border-l-2 border-amber-400/50 bg-amber-400/8 px-3 py-2">
                 <span class="block font-body text-sm text-bone">{entry.employeeName}</span>
                 <span class="block font-body text-xs text-bone-muted">
-                  {entry.startDate === entry.endDate ? entry.startDate : `${entry.startDate} - ${entry.endDate}`}
+                  {entry.startTime && entry.endTime
+                    ? `${entry.startDate} · ${entry.startTime.slice(0, 5)} - ${entry.endTime.slice(0, 5)}`
+                    : (entry.startDate === entry.endDate ? entry.startDate : `${entry.startDate} - ${entry.endDate}`)}
                   {entry.reason ? ` - ${entry.reason}` : ''}
                 </span>
               </div>

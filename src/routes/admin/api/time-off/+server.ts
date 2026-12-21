@@ -2,7 +2,14 @@ import { json } from '@sveltejs/kit';
 import { and, desc, eq, inArray, sql, isNull } from 'drizzle-orm';
 import { db } from '$lib/server/db';
 import { staffTimeOff, users } from '$lib/server/db/schema';
-import { findTimeOffConflicts, formatDateKey, SchedulingError, validateDateRange } from '$lib/server/scheduling';
+import {
+  findTimeOffConflicts,
+  formatDateKey,
+  formatTimeKey,
+  SchedulingError,
+  timeToMinutes,
+  validateTimeOffRange
+} from '$lib/server/scheduling';
 import { timeOffCreateSchema, timeOffReviewSchema } from '$lib/utils/validation';
 import type { RequestHandler } from './$types';
 
@@ -19,7 +26,14 @@ async function assertBarber(staffId: number) {
   return target[0];
 }
 
-async function hasOverlappingEntry(staffId: number, startDate: string, endDate: string, excludeId?: number) {
+async function hasOverlappingEntry(
+  staffId: number,
+  startDate: string,
+  endDate: string,
+  startTime: string | null,
+  endTime: string | null,
+  excludeId?: number
+) {
   const conditions: any[] = [
     eq(staffTimeOff.staffId, staffId),
     inArray(staffTimeOff.status, ['pending', 'approved']),
@@ -27,8 +41,25 @@ async function hasOverlappingEntry(staffId: number, startDate: string, endDate: 
     sql`${staffTimeOff.endDate} >= ${startDate}`
   ];
   if (excludeId) conditions.push(sql`${staffTimeOff.id} <> ${excludeId}`);
-  const rows = await db.select({ id: staffTimeOff.id }).from(staffTimeOff).where(and(...conditions)).limit(1);
-  return rows.length > 0;
+  const rows = await db
+    .select({
+      id: staffTimeOff.id,
+      startTime: staffTimeOff.startTime,
+      endTime: staffTimeOff.endTime
+    })
+    .from(staffTimeOff)
+    .where(and(...conditions));
+
+  if (rows.length === 0) return false;
+  if (!startTime || !endTime) return true;
+
+  const newStart = timeToMinutes(startTime);
+  const newEnd = timeToMinutes(endTime);
+
+  return rows.some((row) => {
+    if (!row.startTime || !row.endTime) return true;
+    return newStart < timeToMinutes(row.endTime) && timeToMinutes(row.startTime) < newEnd;
+  });
 }
 
 function serializeEntry(entry: any, employeeName?: string, conflicts: any[] = []) {
@@ -36,6 +67,8 @@ function serializeEntry(entry: any, employeeName?: string, conflicts: any[] = []
     ...entry,
     startDate: formatDateKey(entry.startDate),
     endDate: formatDateKey(entry.endDate),
+    startTime: formatTimeKey(entry.startTime),
+    endTime: formatTimeKey(entry.endTime),
     createdAt: entry.createdAt instanceof Date ? entry.createdAt.toISOString() : entry.createdAt,
     updatedAt: entry.updatedAt instanceof Date ? entry.updatedAt.toISOString() : entry.updatedAt,
     reviewedAt: entry.reviewedAt instanceof Date ? entry.reviewedAt.toISOString() : entry.reviewedAt,
@@ -59,7 +92,8 @@ export const GET: RequestHandler = async ({ locals }) => {
     const conflicts = await findTimeOffConflicts(
       entry.staffId,
       formatDateKey(entry.startDate),
-      formatDateKey(entry.endDate)
+      formatDateKey(entry.endDate),
+      { startTime: entry.startTime, endTime: entry.endTime }
     );
     return serializeEntry(entry, names.get(entry.staffId), conflicts);
   }));
@@ -75,18 +109,20 @@ export const POST: RequestHandler = async ({ request, locals }) => {
     if (!parsed.success) return json({ error: parsed.error.issues[0]?.message || 'Ongeldige invoer' }, { status: 400 });
 
     const body = parsed.data;
-    validateDateRange(body.startDate, body.endDate);
+    const startTime = body.startTime || null;
+    const endTime = body.endTime || null;
+    validateTimeOffRange(body.startDate, body.endDate, startTime, endTime);
     const staffId = locals.user.role === 'staff' ? locals.user.id : body.staffId;
     if (!staffId) return json({ error: 'Selecteer een medewerker' }, { status: 400 });
     const direct = canReview(locals.user.role) && body.direct;
     if (locals.user.role === 'staff' && body.direct) return json({ error: 'Geen toegang' }, { status: 403 });
 
     const employee = await assertBarber(staffId);
-    if (await hasOverlappingEntry(staffId, body.startDate, body.endDate)) {
+    if (await hasOverlappingEntry(staffId, body.startDate, body.endDate, startTime, endTime)) {
       return json({ error: 'Er bestaat al een aanvraag of afwezigheid in deze periode' }, { status: 409 });
     }
 
-    const conflicts = await findTimeOffConflicts(staffId, body.startDate, body.endDate);
+    const conflicts = await findTimeOffConflicts(staffId, body.startDate, body.endDate, { startTime, endTime });
     if (direct && conflicts.length > 0 && !body.confirmConflicts) {
       return json({
         error: 'Deze periode bevat bestaande afspraken',
@@ -100,6 +136,8 @@ export const POST: RequestHandler = async ({ request, locals }) => {
       staffId,
       startDate: new Date(`${body.startDate}T00:00:00`),
       endDate: new Date(`${body.endDate}T00:00:00`),
+      startTime: startTime ? `${startTime}:00` : null,
+      endTime: endTime ? `${endTime}:00` : null,
       reason: body.reason || null,
       status: direct ? 'approved' : 'pending',
       entryType: direct ? 'direct' : 'request',
@@ -133,7 +171,10 @@ export const PATCH: RequestHandler = async ({ request, locals }) => {
 
     const startDate = formatDateKey(entry.startDate);
     const endDate = formatDateKey(entry.endDate);
-    const conflicts = await findTimeOffConflicts(entry.staffId, startDate, endDate);
+    const conflicts = await findTimeOffConflicts(entry.staffId, startDate, endDate, {
+      startTime: entry.startTime,
+      endTime: entry.endTime
+    });
     if (body.status === 'approved' && conflicts.length > 0 && !body.confirmConflicts) {
       return json({
         error: 'Deze periode bevat bestaande afspraken',

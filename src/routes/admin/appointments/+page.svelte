@@ -1,9 +1,17 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import { browser } from '$app/environment';
+  import { replaceState } from '$app/navigation';
   import WeekCalendar from '$lib/components/admin/WeekCalendar.svelte';
   import { toast } from '$lib/stores/toast';
-  import { AlertTriangle, CalendarOff, Pencil, X } from 'lucide-svelte';
+  import { AlertTriangle, ArrowUpDown, CalendarOff, Clock3, Eye, EyeOff, Pencil, Search, UserRound, X } from 'lucide-svelte';
+  import {
+    buildDayTimeline,
+    formatDurationDutch,
+    getEffectiveWorkWindow,
+    minutesToTime,
+    type TimelineItem
+  } from '$lib/utils/calendar-gaps';
 
   let { data } = $props();
 
@@ -51,7 +59,7 @@
   $effect(() => {
     let observer: IntersectionObserver | null = null;
 
-    if (viewMode === 'list' && loadMoreRef) {
+    if (viewMode === 'list' && listPreset === 'all' && loadMoreRef) {
       observer = new IntersectionObserver(
         (entries) => {
           if (entries[0].isIntersecting && hasMoreRef.value && !isLoadingMoreRef.value) {
@@ -89,14 +97,78 @@
 
   // ── Filters ──
   let filterStatus = $state('all');
+  let showCancelled = $state(false);
+  let showFreeSlots = $state(true);
   let filterBarber = $state('all');
   let searchQuery = $state('');
+  let pendingPreferredTime = $state<string | null>(null);
+
+  let calendarActiveStaffId = $derived.by<number | null>(() => {
+    if (filterBarber !== 'all') return Number(filterBarber);
+    if ((data.staff as any[]).length === 1) return (data.staff as any[])[0].id;
+    return null;
+  });
+
+  // ── Lijst-periode & sortering ──
+  type ListPreset = 'today' | 'this_week' | 'next_7' | 'this_month' | 'last_month' | 'all' | 'custom';
+  const listPresetLabels: { key: Exclude<ListPreset, 'custom'>; label: string }[] = [
+    { key: 'today', label: 'Vandaag' },
+    { key: 'this_week', label: 'Deze week' },
+    { key: 'next_7', label: 'Komende 7 dagen' },
+    { key: 'this_month', label: 'Deze maand' },
+    { key: 'last_month', label: 'Afgelopen maand' },
+    { key: 'all', label: 'Alles' }
+  ];
+
+  function computePresetRange(preset: ListPreset): { start: string; end: string } | null {
+    const now = new Date();
+    const today = formatDateKey(now);
+    if (preset === 'today') return { start: today, end: today };
+    if (preset === 'this_week') {
+      const start = personMonday(today);
+      return { start, end: personAddDays(start, 6) };
+    }
+    if (preset === 'next_7') return { start: today, end: personAddDays(today, 6) };
+    if (preset === 'this_month') {
+      const start = new Date(now.getFullYear(), now.getMonth(), 1);
+      const end = new Date(now.getFullYear(), now.getMonth() + 1, 0);
+      return { start: formatDateKey(start), end: formatDateKey(end) };
+    }
+    if (preset === 'last_month') {
+      const start = new Date(now.getFullYear(), now.getMonth() - 1, 1);
+      const end = new Date(now.getFullYear(), now.getMonth(), 0);
+      return { start: formatDateKey(start), end: formatDateKey(end) };
+    }
+    return null;
+  }
+
+  const initialListRange = computePresetRange('this_week')!;
+  let listPreset = $state<ListPreset>('this_week');
+  let listStartDate = $state<string>(initialListRange.start);
+  let listEndDate = $state<string>(initialListRange.end);
+  let listSort = $state<'asc' | 'desc'>('asc');
 
   // ── Form state ──
+  type ClientOption = {
+    id: number;
+    name: string;
+    email: string | null;
+    phone: string | null;
+    notes: string | null;
+  };
   let selectedServiceId = $state<number | null>(null);
   let selectedStaffId = $state<number | null>(null);
   let appointmentDate = $state('');
   let appointmentTime = $state('');
+  let selectedClientId = $state<number | null>(null);
+  let selectedClient = $state<ClientOption | null>(null);
+  let clientSearchQuery = $state('');
+  let clientSearchResults = $state<ClientOption[]>([]);
+  let searchingClients = $state(false);
+  let showClientDropdown = $state(false);
+  let activeClientIndex = $state(-1);
+  let clientSearchTimeout: ReturnType<typeof setTimeout> | null = null;
+  let clientSearchRequestId = 0;
   let clientName = $state('');
   let clientEmail = $state('');
   let clientPhone = $state('');
@@ -105,6 +177,90 @@
   let isSubmitting = $state(false);
   let availableSlots = $state<{ time: string; available: boolean }[]>([]);
   let loadingSlots = $state(false);
+
+  function applySelectedClient(client: ClientOption) {
+    selectedClientId = client.id;
+    selectedClient = client;
+    clientName = client.name;
+    clientEmail = client.email ?? '';
+    clientPhone = client.phone ?? '';
+    clientSearchQuery = '';
+    clientSearchResults = [];
+    showClientDropdown = false;
+    activeClientIndex = -1;
+  }
+
+  function clearSelectedClient() {
+    selectedClientId = null;
+    selectedClient = null;
+    clientSearchQuery = '';
+    clientSearchResults = [];
+    showClientDropdown = false;
+    activeClientIndex = -1;
+  }
+
+  function handleClientSearchInput() {
+    if (clientSearchTimeout) clearTimeout(clientSearchTimeout);
+    const q = clientSearchQuery.trim();
+    if (!q) {
+      clientSearchResults = [];
+      showClientDropdown = false;
+      searchingClients = false;
+      activeClientIndex = -1;
+      return;
+    }
+
+    showClientDropdown = true;
+    searchingClients = true;
+    clientSearchTimeout = setTimeout(async () => {
+      const reqId = ++clientSearchRequestId;
+      try {
+        const res = await fetch(`/admin/api/clients?mode=autocomplete&q=${encodeURIComponent(q)}&limit=8`);
+        if (reqId !== clientSearchRequestId) return;
+        if (res.ok) {
+          const result = await res.json();
+          clientSearchResults = result.clients ?? [];
+          activeClientIndex = clientSearchResults.length > 0 ? 0 : -1;
+        } else {
+          clientSearchResults = [];
+        }
+      } catch {
+        if (reqId === clientSearchRequestId) clientSearchResults = [];
+      } finally {
+        if (reqId === clientSearchRequestId) searchingClients = false;
+      }
+    }, 200);
+  }
+
+  function handleClientSearchKeydown(event: KeyboardEvent) {
+    if (!showClientDropdown) return;
+    if (event.key === 'Escape') {
+      showClientDropdown = false;
+      activeClientIndex = -1;
+      return;
+    }
+    if (clientSearchResults.length === 0) return;
+    if (event.key === 'ArrowDown') {
+      event.preventDefault();
+      activeClientIndex = (activeClientIndex + 1) % clientSearchResults.length;
+    } else if (event.key === 'ArrowUp') {
+      event.preventDefault();
+      activeClientIndex = (activeClientIndex - 1 + clientSearchResults.length) % clientSearchResults.length;
+    } else if (event.key === 'Enter' && activeClientIndex >= 0) {
+      event.preventDefault();
+      applySelectedClient(clientSearchResults[activeClientIndex]);
+    }
+  }
+
+  onMount(() => {
+    if (data.preselectedClient) {
+      showNewAppointmentForm = true;
+      applySelectedClient(data.preselectedClient as ClientOption);
+      const cleanUrl = new URL(window.location.href);
+      cleanUrl.searchParams.delete('clientId');
+      replaceState(cleanUrl.pathname + cleanUrl.search, {});
+    }
+  });
 
   // ── Services gesplitst: behandelingen vs extras ──
   // Extras zijn services met category === 'extra' en worden apart gekozen,
@@ -184,13 +340,18 @@
   // ── Derived filtered list ──
   let filteredAppointments = $derived(
     allAppointments.filter((a: any) => {
-      if (filterStatus !== 'all' && a.status !== filterStatus) return false;
+      if (filterStatus === 'all') {
+        if (!showCancelled && a.status === 'cancelled') return false;
+      } else if (a.status !== filterStatus) {
+        return false;
+      }
       if (filterBarber !== 'all' && String(a.staffId) !== filterBarber) return false;
       if (searchQuery.trim()) {
         const q = searchQuery.toLowerCase();
         const hay = [
           a.clientName,
           a.clientEmail,
+          a.clientPhone,
           a.serviceName,
           a.barberName,
           a.timeSlot
@@ -241,13 +402,101 @@
   let personColumns = $derived((() => {
     const byTime = (a: any, b: any) => `${a.date}T${a.timeSlot}`.localeCompare(`${b.date}T${b.timeSlot}`);
     const inRange = (a: any) => a.date >= personRange.start && a.date <= personRange.end;
-    const columns: { id: number | null; name: string; role: string; appointments: any[]; timeOff: any[] }[] = (data.staff as any[]).map((s: any) => ({
-      id: s.id,
-      name: s.displayName,
-      role: s.role,
-      appointments: filteredAppointments.filter((a: any) => a.staffId === s.id && inRange(a)).sort(byTime),
-      timeOff: allTimeOff.filter((entry: any) => entry.staffId === s.id && entry.startDate <= personRange.end && entry.endDate >= personRange.start)
-    }));
+    const dayDate = personMode === 'day' ? new Date(personAnchor + 'T00:00:00') : null;
+    const personDayOfWeek = dayDate ? (dayDate.getDay() === 0 ? 7 : dayDate.getDay()) : null;
+
+    const buildTimelineForColumn = (colStaffId: number | null, colAppointments: any[], colTimeOff: any[]) => {
+      if (personMode !== 'day' || personDayOfWeek === null || colStaffId === null) return null;
+      const workWindow = getEffectiveWorkWindow(
+        personDayOfWeek,
+        data.openingHours ?? [],
+        data.staffSchedules ?? [],
+        colStaffId
+      );
+      const dayClosures = (data.shopClosures ?? []).filter(
+        (c: any) => c.startDate <= personAnchor && c.endDate >= personAnchor
+      );
+      return buildDayTimeline({
+        workWindow,
+        appointments: colAppointments,
+        timeOff: colTimeOff,
+        shopClosures: dayClosures,
+        showFreeSlots
+      });
+    };
+
+    const buildWeekTimelinesForColumn = (colStaffId: number | null, colAppointments: any[], colTimeOff: any[]) => {
+      if (personMode !== 'week' || colStaffId === null) return null;
+      const days: {
+        dateKey: string;
+        label: string;
+        fullDayTimeOff: any[];
+        fullDayShopClosures: any[];
+        items: TimelineItem<any>[];
+      }[] = [];
+
+      for (let i = 0; i < 7; i++) {
+        const dateKey = personAddDays(personRange.start, i);
+        const dateObj = new Date(dateKey + 'T00:00:00');
+        const dayOfWeek = dateObj.getDay() === 0 ? 7 : dateObj.getDay();
+        const workWindow = getEffectiveWorkWindow(
+          dayOfWeek,
+          data.openingHours ?? [],
+          data.staffSchedules ?? [],
+          colStaffId
+        );
+        const dayAppts = colAppointments.filter((a: any) => a.date === dateKey);
+        const dayTimeOff = colTimeOff.filter((entry: any) => entry.startDate <= dateKey && entry.endDate >= dateKey);
+        const dayClosures = (data.shopClosures ?? []).filter(
+          (c: any) => c.startDate <= dateKey && c.endDate >= dateKey
+        );
+        const timeline = buildDayTimeline({
+          workWindow,
+          appointments: dayAppts,
+          timeOff: dayTimeOff,
+          shopClosures: dayClosures,
+          showFreeSlots
+        });
+
+        if (
+          timeline.items.length > 0 ||
+          timeline.fullDayTimeOff.length > 0 ||
+          timeline.fullDayShopClosures.length > 0
+        ) {
+          days.push({
+            dateKey,
+            label: dateObj.toLocaleDateString('nl-NL', { weekday: 'short', day: 'numeric', month: 'short' }),
+            fullDayTimeOff: timeline.fullDayTimeOff,
+            fullDayShopClosures: timeline.fullDayShopClosures,
+            items: timeline.items
+          });
+        }
+      }
+
+      return days;
+    };
+
+    const columns: {
+      id: number | null;
+      name: string;
+      role: string;
+      appointments: any[];
+      timeOff: any[];
+      dayTimeline: { fullDayTimeOff: any[]; fullDayShopClosures: any[]; items: TimelineItem<any>[]; totalFreeMinutes: number } | null;
+      weekDays: { dateKey: string; label: string; fullDayTimeOff: any[]; fullDayShopClosures: any[]; items: TimelineItem<any>[] }[] | null;
+    }[] = (data.staff as any[]).map((s: any) => {
+      const colAppointments = filteredAppointments.filter((a: any) => a.staffId === s.id && inRange(a)).sort(byTime);
+      const colTimeOff = allTimeOff.filter((entry: any) => entry.staffId === s.id && entry.startDate <= personRange.end && entry.endDate >= personRange.start);
+      return {
+        id: s.id,
+        name: s.displayName,
+        role: s.role,
+        appointments: colAppointments,
+        timeOff: colTimeOff,
+        dayTimeline: buildTimelineForColumn(s.id, colAppointments, colTimeOff),
+        weekDays: buildWeekTimelinesForColumn(s.id, colAppointments, colTimeOff)
+      };
+    });
 
     // Former employees are absent from booking selectors, but their historical
     // appointments must still have a column when browsing an earlier period.
@@ -258,7 +507,9 @@
         name: appointment.barberName || 'Voormalige medewerker',
         role: 'voormalig',
         appointments: filteredAppointments.filter(a => a.staffId === appointment.staffId && inRange(a)).sort(byTime),
-        timeOff: []
+        timeOff: [],
+        dayTimeline: null,
+        weekDays: null
       });
     }
 
@@ -266,7 +517,7 @@
       .filter((a: any) => (a.staffId === null || a.staffId === undefined) && inRange(a))
       .sort(byTime);
     if (unassigned.length > 0) {
-      columns.push({ id: null, name: 'Geen voorkeur', role: 'overig', appointments: unassigned, timeOff: [] });
+      columns.push({ id: null, name: 'Geen voorkeur', role: 'overig', appointments: unassigned, timeOff: [], dayTimeline: null, weekDays: null });
     }
 
     return columns;
@@ -276,13 +527,60 @@
   );
 
   // ── Stats ──
+  // ── Lijst-periodefiltering, samenvatting & groepering ──
+  let listPeriodBase = $derived(
+    allAppointments.filter((a: any) => {
+      if (filterBarber !== 'all' && String(a.staffId) !== filterBarber) return false;
+      if (listStartDate && a.date < listStartDate) return false;
+      if (listEndDate && a.date > listEndDate) return false;
+      if (searchQuery.trim()) {
+        const q = searchQuery.toLowerCase();
+        const hay = [
+          a.clientName,
+          a.clientEmail,
+          a.clientPhone,
+          a.serviceName,
+          a.barberName,
+          a.timeSlot
+        ].filter(Boolean).join(' ').toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    })
+  );
+
+  let listAppointments = $derived(
+    filteredAppointments.filter((a: any) => {
+      if (listStartDate && a.date < listStartDate) return false;
+      if (listEndDate && a.date > listEndDate) return false;
+      return true;
+    })
+  );
+
+  let listStats = $derived.by(() => {
+    let confirmed = 0;
+    let completed = 0;
+    let cancelledOrNoShow = 0;
+    for (const appt of listPeriodBase) {
+      if (appt.status === 'confirmed') confirmed++;
+      else if (appt.status === 'completed') completed++;
+      else if (appt.status === 'cancelled' || appt.status === 'no_show') cancelledOrNoShow++;
+    }
+    return {
+      visible: listAppointments.length,
+      confirmed,
+      completed,
+      cancelledOrNoShow
+    };
+  });
+
   // ── Grouped list for card view ──
   let groupedAppointments = $derived((() => {
     const groups = new Map<string, any[]>();
-    const sorted = [...filteredAppointments].sort((a: any, b: any) => {
+    const sorted = [...listAppointments].sort((a: any, b: any) => {
       const da = `${a.date}T${a.timeSlot}`;
       const db = `${b.date}T${b.timeSlot}`;
-      return da.localeCompare(db);
+      return listSort === 'asc' ? da.localeCompare(db) : db.localeCompare(da);
     });
 
     for (const appt of sorted) {
@@ -339,7 +637,7 @@
     if (isRangeLoaded(start, end)) return;
     isLoadingCalendar = true;
     try {
-      const res = await fetch(`/admin/api/appointments?startDate=${start}&endDate=${end}`);
+      const res = await fetch(`/admin/api/appointments?startDate=${start}&endDate=${end}&limit=500`);
       if (res.ok) {
         const payload = await res.json();
         if (payload.appointments) {
@@ -350,9 +648,6 @@
           }
           // Merge overlapping ranges
           loadedRanges = mergeRanges([...loadedRanges, { start, end }]);
-          // Update pagination state
-          nextCursor = payload.nextCursor || null;
-          hasMore = payload.hasMore || false;
         }
         if (payload.timeOff) {
           const mergedTimeOff = new Map(allTimeOff.map((entry: any) => [entry.id, entry]));
@@ -430,9 +725,38 @@
     handleWeekChange(personRange.start, personRange.end);
   }
 
-  // Opgeslagen persoon-view: huidige periode direct laden bij herstel
+  function openListView() {
+    viewMode = 'list';
+    if (listStartDate && listEndDate && listStartDate <= listEndDate) {
+      void loadRange(listStartDate, listEndDate);
+    }
+  }
+
+  function applyListPreset(preset: Exclude<ListPreset, 'custom'>) {
+    listPreset = preset;
+    const range = computePresetRange(preset);
+    if (range) {
+      listStartDate = range.start;
+      listEndDate = range.end;
+      void loadRange(range.start, range.end);
+    } else {
+      listStartDate = '';
+      listEndDate = '';
+    }
+  }
+
+  function handleCustomDateChange() {
+    listPreset = 'custom';
+    if (listStartDate && listEndDate && listStartDate <= listEndDate) {
+      void loadRange(listStartDate, listEndDate);
+    }
+  }
+
+  // Opgeslagen view: huidige periode direct laden bij herstel
   if (browser && viewMode === 'person') {
     void loadRange(personRange.start, personRange.end);
+  } else if (browser && viewMode === 'list' && listStartDate && listEndDate) {
+    void loadRange(listStartDate, listEndDate);
   }
 
   // ── Actions ──
@@ -464,14 +788,37 @@
       selectedStaffId = null;
       appointmentDate = '';
       appointmentTime = '';
+      clearSelectedClient();
       clientName = '';
       clientEmail = '';
       clientPhone = '';
       notes = '';
       selectedAddOnIds = [];
       availableSlots = [];
+      pendingPreferredTime = null;
       lastFetchKey = '';
       isSubmitting = false;
+    }
+  }
+
+  function openNewAppointmentAtSlot(slot: { date: string; startTime: string; staffId: number | null }) {
+    showNewAppointmentForm = true;
+    selectedServiceId = selectedServiceId ?? (treatmentServices[0]?.id ?? null);
+    selectedStaffId = slot.staffId ?? ((data.staff as any[]).length === 1 ? (data.staff as any[])[0].id : null);
+    appointmentDate = slot.date;
+    appointmentTime = '';
+    pendingPreferredTime = slot.startTime;
+    clearSelectedClient();
+    clientName = '';
+    clientEmail = '';
+    clientPhone = '';
+    notes = '';
+    selectedAddOnIds = [];
+    availableSlots = [];
+    lastFetchKey = '';
+    isSubmitting = false;
+    if (browser) {
+      window.scrollTo({ top: 0, behavior: 'smooth' });
     }
   }
 
@@ -610,6 +957,12 @@
         const slotData = await res.json();
         if (requestId !== availabilityRequestId) return;
         availableSlots = slotData.slots || [];
+        if (pendingPreferredTime) {
+          const target = pendingPreferredTime.slice(0, 5);
+          const matched = availableSlots.find((s) => s.available && s.time.slice(0, 5) === target);
+          if (matched) appointmentTime = matched.time;
+          pendingPreferredTime = null;
+        }
       } else {
         availableSlots = [];
       }
@@ -661,6 +1014,7 @@
         body: JSON.stringify({
           serviceId: selectedServiceId,
           staffId: selectedStaffId || undefined,
+          clientId: selectedClientId ?? undefined,
           date: appointmentDate,
           timeSlot: appointmentTime,
           clientName,
@@ -719,6 +1073,9 @@
   }
 
   function formatTimeOffPeriod(entry: any): string {
+    if (entry.startTime && entry.endTime) {
+      return `${formatDate(entry.startDate)} · ${entry.startTime.slice(0, 5)} - ${entry.endTime.slice(0, 5)}`;
+    }
     return entry.startDate === entry.endDate
       ? formatDate(entry.startDate)
       : `${formatDate(entry.startDate)} - ${formatDate(entry.endDate)}`;
@@ -750,7 +1107,7 @@
         class="px-4 py-2 text-sm font-body transition-colors {viewMode === 'person' ? 'bg-gold-500 text-surface' : 'text-bone hover:text-bone'}"
       >Per persoon</button>
       <button
-        onclick={() => viewMode = 'list'}
+        onclick={openListView}
         class="px-4 py-2 text-sm font-body transition-colors {viewMode === 'list' ? 'bg-gold-500 text-surface' : 'text-bone hover:text-bone'}"
       >Lijst</button>
     </div>
@@ -836,6 +1193,80 @@
         {/if}
       </div>
 
+      <div class="md:col-span-2">
+        <label for="appointment-client-lookup" class="block text-xs font-body text-bone-muted mb-2">
+          Bestaande klant opzoeken (optioneel)
+        </label>
+        {#if selectedClient}
+          <div class="flex items-start justify-between gap-3 bg-gold-500/10 border border-gold-500/30 px-3 py-2.5">
+            <div class="min-w-0">
+              <div class="flex items-center gap-2">
+                <UserRound size={14} class="text-gold-500 shrink-0" />
+                <span class="text-sm font-body text-bone font-medium truncate">{selectedClient.name}</span>
+                <span class="text-[11px] font-body text-gold-500 uppercase tracking-wider">Gekoppelde klant</span>
+              </div>
+              <p class="text-xs font-body text-bone-muted mt-0.5 truncate">
+                {[selectedClient.phone, selectedClient.email].filter(Boolean).join(' · ') || 'Geen extra contactgegevens'}
+              </p>
+              {#if selectedClient.notes}
+                <p class="text-xs font-body text-bone/80 mt-1">Notitie: {selectedClient.notes}</p>
+              {/if}
+            </div>
+            <button
+              type="button"
+              onclick={clearSelectedClient}
+              class="inline-flex items-center gap-1 px-2 py-1 text-xs font-body text-bone-muted hover:text-bone border border-white/10 hover:border-white/20 shrink-0"
+            >
+              <X size={12} />
+              Loskoppelen
+            </button>
+          </div>
+        {:else}
+          <div class="relative">
+            <Search size={15} class="absolute left-3 top-1/2 -translate-y-1/2 text-bone-muted pointer-events-none" />
+            <input
+              id="appointment-client-lookup"
+              type="text"
+              bind:value={clientSearchQuery}
+              oninput={handleClientSearchInput}
+              onkeydown={handleClientSearchKeydown}
+              onfocus={() => { if (clientSearchQuery.trim()) showClientDropdown = true; }}
+              onblur={() => setTimeout(() => { showClientDropdown = false; }, 150)}
+              placeholder="Zoek op naam, e-mail of telefoonnummer..."
+              autocomplete="off"
+              class="w-full bg-surface-low border border-white/10 pl-9 pr-3 py-2 text-sm font-body text-bone focus:outline-none focus:border-gold-500 placeholder:text-bone-muted/50"
+            />
+            {#if showClientDropdown}
+              <div class="absolute left-0 right-0 top-full z-30 mt-1 bg-surface-base border border-white/15 shadow-xl max-h-60 overflow-y-auto">
+                {#if searchingClients}
+                  <div class="px-3 py-2.5 text-xs font-body text-bone-muted">Zoeken...</div>
+                {:else if clientSearchResults.length === 0}
+                  <div class="px-3 py-2.5 text-xs font-body text-bone-muted">
+                    Geen bestaande klant gevonden — vul de gegevens hieronder in om automatisch op te slaan.
+                  </div>
+                {:else}
+                  {#each clientSearchResults as client, idx (client.id)}
+                    <button
+                      type="button"
+                      onmousedown={(e) => { e.preventDefault(); applySelectedClient(client); }}
+                      class="w-full text-left px-3 py-2.5 border-b border-white/5 last:border-b-0 transition-colors {idx === activeClientIndex ? 'bg-gold-500/15' : 'hover:bg-white/5'}"
+                    >
+                      <span class="block text-sm font-body text-bone">{client.name}</span>
+                      <span class="block text-xs font-body text-bone-muted truncate">
+                        {[client.phone, client.email].filter(Boolean).join(' · ') || 'Geen contactgegevens'}
+                      </span>
+                      {#if client.notes}
+                        <span class="block text-[11px] font-body text-gold-500/80 truncate mt-0.5">{client.notes}</span>
+                      {/if}
+                    </button>
+                  {/each}
+                {/if}
+              </div>
+            {/if}
+          </div>
+        {/if}
+      </div>
+
       <div>
         <label for="appointment-client-name" class="block text-xs font-body text-bone-muted mb-2">Naam Klant *</label>
         <input id="appointment-client-name" type="text" bind:value={clientName} placeholder="Voornaam Achternaam"
@@ -915,6 +1346,35 @@
   </div>
 
   <div class="flex flex-wrap gap-3 md:ml-auto">
+    {#if viewMode === 'calendar' || viewMode === 'person'}
+      <button
+        type="button"
+        aria-pressed={showFreeSlots}
+        onclick={() => showFreeSlots = !showFreeSlots}
+        class="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-body transition-colors border {showFreeSlots ? 'border-emerald-400/40 bg-emerald-500/10 text-emerald-300' : 'bg-surface-base text-bone-muted border-white/10 hover:text-bone'}"
+      >
+        <Clock3 size={13} />
+        Vrije ruimte
+      </button>
+    {/if}
+
+    {#if filterStatus === 'all'}
+      <button
+        type="button"
+        aria-pressed={showCancelled}
+        onclick={() => showCancelled = !showCancelled}
+        class="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-body transition-colors border {showCancelled ? 'border-red-400/40 bg-red-500/10 text-red-300' : 'bg-surface-base text-bone-muted border-white/10 hover:text-bone'}"
+      >
+        {#if showCancelled}
+          <Eye size={13} />
+          Geannuleerd zichtbaar
+        {:else}
+          <EyeOff size={13} />
+          Toon geannuleerd
+        {/if}
+      </button>
+    {/if}
+
     <!-- Barber-filter is overbodig in "Per persoon": kolommen zijn al per persoon gesplitst -->
     {#if viewMode !== 'person'}
       <select
@@ -946,9 +1406,15 @@
     appointments={filteredAppointments}
     staff={data.staff}
     timeOff={allTimeOff}
+    shopClosures={data.shopClosures}
+    openingHours={data.openingHours}
+    staffSchedules={data.staffSchedules}
+    activeStaffId={calendarActiveStaffId}
+    {showFreeSlots}
     onSelect={openDetail}
     onStatusChange={updateStatus}
     onWeekChange={handleWeekChange}
+    onSelectFreeSlot={openNewAppointmentAtSlot}
     isLoading={isLoadingCalendar}
   />
 {:else if viewMode === 'person'}
@@ -1002,6 +1468,63 @@
       </div>
     </div>
 
+    {#snippet personDayBanners(fullDayShopClosures: any[], fullDayTimeOff: any[])}
+      {#each fullDayShopClosures as closure (closure.id)}
+        <div class="mb-2 border border-red-400/25 bg-red-500/10 p-3">
+          <div class="flex items-center gap-2 font-body text-xs text-red-300"><CalendarOff size={14} /> Zaak gesloten</div>
+          {#if closure.reason}<div class="mt-0.5 truncate font-body text-xs text-bone-muted">{closure.reason}</div>{/if}
+        </div>
+      {/each}
+      {#each fullDayTimeOff as entry (entry.id)}
+        <div class="mb-2 border border-amber-400/20 bg-amber-400/10 p-3">
+          <div class="flex items-center gap-2 font-body text-xs text-amber-300"><CalendarOff size={14} /> Afwezig</div>
+          <div class="mt-1 font-body text-xs text-bone">{formatTimeOffPeriod(entry)}</div>
+          {#if entry.reason}<div class="mt-0.5 truncate font-body text-xs text-bone-muted">{entry.reason}</div>{/if}
+        </div>
+      {/each}
+    {/snippet}
+
+    {#snippet personTimelineItems(items: TimelineItem<any>[], targetDate: string, targetStaffId: number | null)}
+      <div class="space-y-2">
+        {#each items as item}
+          {#if item.type === 'appointment'}
+            {@const appt = item.appointment}
+            <button
+              type="button"
+              onclick={() => openDetail(appt)}
+              class="w-full text-left bg-surface-base border border-white/5 hover:border-gold-500/20 p-3 transition-colors"
+            >
+              <div class="flex items-center justify-between gap-2">
+                <span class="font-display text-sm text-gold-500 tabular-nums">{minutesToTime(item.startMinutes)} – {minutesToTime(item.endMinutes)}</span>
+                <span class="px-1.5 py-0.5 text-[10px] font-body border shrink-0 {statusBadgeBg[appt.status] || 'bg-surface-low border-white/10'} {statusColors[appt.status] || 'text-bone-muted'}">{statusLabels[appt.status] || appt.status}</span>
+              </div>
+              <span class="block mt-1 font-body text-sm text-bone truncate">{appt.clientName}</span>
+              <span class="block font-body text-xs text-bone-muted truncate">{appt.serviceName}</span>
+            </button>
+          {:else if item.type === 'shop_closure'}
+            <div class="border border-red-400/25 bg-red-500/10 p-3">
+              <div class="flex items-center gap-2 font-body text-xs text-red-300"><CalendarOff size={14} /> Gesloten · {item.closure.startTime?.slice(0, 5)} - {item.closure.endTime?.slice(0, 5)}</div>
+              {#if item.closure.reason}<div class="mt-0.5 truncate font-body text-xs text-bone-muted">{item.closure.reason}</div>{/if}
+            </div>
+          {:else if item.type === 'time_off'}
+            <div class="border border-amber-400/20 bg-amber-400/10 p-3">
+              <div class="flex items-center gap-2 font-body text-xs text-amber-300"><CalendarOff size={14} /> Afwezig · {item.entry.startTime?.slice(0, 5)} - {item.entry.endTime?.slice(0, 5)}</div>
+              {#if item.entry.reason}<div class="mt-0.5 truncate font-body text-xs text-bone-muted">{item.entry.reason}</div>{/if}
+            </div>
+          {:else}
+            <button
+              type="button"
+              onclick={() => openNewAppointmentAtSlot({ date: targetDate, startTime: item.startTime, staffId: targetStaffId })}
+              class="w-full text-left px-3 py-1.5 border border-dashed border-emerald-400/25 bg-emerald-500/[0.04] hover:border-emerald-400/50 hover:bg-emerald-500/10 transition-colors flex items-center justify-between gap-2"
+            >
+              <span class="font-body text-xs text-emerald-300/90 tabular-nums">{item.startTime}–{item.endTime}</span>
+              <span class="font-body text-[11px] text-emerald-300/60">{formatDurationDutch(item.durationMinutes)} vrij</span>
+            </button>
+          {/if}
+        {/each}
+      </div>
+    {/snippet}
+
     <!-- Mobile: medewerker-selector + één kolom -->
     <div class="md:hidden">
       {#if personColumns.length > 1}
@@ -1021,34 +1544,66 @@
             <span class="font-display text-subheading text-bone truncate">{mobileColumn.name}</span>
             <span class="px-2 py-0.5 bg-surface-base border border-white/10 text-xs font-body text-bone-muted shrink-0">{mobileColumn.appointments.length}</span>
           </div>
-          {#each mobileColumn.timeOff as entry (entry.id)}
-            <div class="mb-2 border border-amber-400/20 bg-amber-400/10 p-3">
-              <div class="flex items-center gap-2 font-body text-xs text-amber-300"><CalendarOff size={14} /> Afwezig</div>
-              <div class="mt-1 font-body text-xs text-bone">{formatTimeOffPeriod(entry)}</div>
-              {#if entry.reason}<div class="mt-0.5 truncate font-body text-xs text-bone-muted">{entry.reason}</div>{/if}
-            </div>
-          {/each}
-          {#if mobileColumn.appointments.length === 0}
-            <div class="border border-dashed border-white/10 p-8 text-center">
-              <p class="text-bone-muted/60 text-sm font-body">Geen afspraken</p>
-            </div>
-          {:else}
-            <div class="space-y-2">
-              {#each mobileColumn.appointments as appt (appt.id)}
-                <button
-                  type="button"
-                  onclick={() => openDetail(appt)}
-                  class="w-full text-left bg-surface-base border border-white/5 hover:border-gold-500/20 p-3 transition-colors"
-                >
-                  <div class="flex items-center justify-between gap-2">
-                    <span class="font-display text-sm text-gold-500 tabular-nums">{appt.timeSlot.slice(0, 5)}</span>
-                    <span class="px-1.5 py-0.5 text-[10px] font-body border shrink-0 {statusBadgeBg[appt.status] || 'bg-surface-low border-white/10'} {statusColors[appt.status] || 'text-bone-muted'}">{statusLabels[appt.status] || appt.status}</span>
+          {#if mobileColumn.dayTimeline}
+            {@render personDayBanners(mobileColumn.dayTimeline.fullDayShopClosures, mobileColumn.dayTimeline.fullDayTimeOff)}
+            {#if mobileColumn.dayTimeline.fullDayShopClosures.length === 0 && mobileColumn.dayTimeline.fullDayTimeOff.length === 0 && mobileColumn.dayTimeline.items.length === 0}
+              <div class="border border-dashed border-white/10 p-8 text-center">
+                <p class="text-bone-muted/60 text-sm font-body">Geen afspraken</p>
+              </div>
+            {:else}
+              {@render personTimelineItems(mobileColumn.dayTimeline.items, personAnchor, mobileColumn.id)}
+            {/if}
+          {:else if mobileColumn.weekDays}
+            {#if mobileColumn.weekDays.length === 0}
+              <div class="border border-dashed border-white/10 p-8 text-center">
+                <p class="text-bone-muted/60 text-sm font-body">Geen afspraken of werktijden</p>
+              </div>
+            {:else}
+              <div class="space-y-4">
+                {#each mobileColumn.weekDays as day (day.dateKey)}
+                  <div>
+                    <div class="flex items-center gap-2 mb-2">
+                      <span class="font-body text-[11px] uppercase tracking-wider text-bone-muted capitalize shrink-0">{day.label}</span>
+                      <div class="flex-1 h-px bg-white/5"></div>
+                    </div>
+                    {@render personDayBanners(day.fullDayShopClosures, day.fullDayTimeOff)}
+                    {#if day.items.length > 0}
+                      {@render personTimelineItems(day.items, day.dateKey, mobileColumn.id)}
+                    {/if}
                   </div>
-                  <span class="block mt-1 font-body text-sm text-bone truncate">{appt.clientName}</span>
-                  <span class="block font-body text-xs text-bone-muted truncate">{appt.serviceName} · {formatDate(appt.date)}</span>
-                </button>
-              {/each}
-            </div>
+                {/each}
+              </div>
+            {/if}
+          {:else}
+            {#each mobileColumn.timeOff as entry (entry.id)}
+              <div class="mb-2 border border-amber-400/20 bg-amber-400/10 p-3">
+                <div class="flex items-center gap-2 font-body text-xs text-amber-300"><CalendarOff size={14} /> Afwezig</div>
+                <div class="mt-1 font-body text-xs text-bone">{formatTimeOffPeriod(entry)}</div>
+                {#if entry.reason}<div class="mt-0.5 truncate font-body text-xs text-bone-muted">{entry.reason}</div>{/if}
+              </div>
+            {/each}
+            {#if mobileColumn.appointments.length === 0}
+              <div class="border border-dashed border-white/10 p-8 text-center">
+                <p class="text-bone-muted/60 text-sm font-body">Geen afspraken</p>
+              </div>
+            {:else}
+              <div class="space-y-2">
+                {#each mobileColumn.appointments as appt (appt.id)}
+                  <button
+                    type="button"
+                    onclick={() => openDetail(appt)}
+                    class="w-full text-left bg-surface-base border border-white/5 hover:border-gold-500/20 p-3 transition-colors"
+                  >
+                    <div class="flex items-center justify-between gap-2">
+                      <span class="font-display text-sm text-gold-500 tabular-nums">{appt.timeSlot.slice(0, 5)}</span>
+                      <span class="px-1.5 py-0.5 text-[10px] font-body border shrink-0 {statusBadgeBg[appt.status] || 'bg-surface-low border-white/10'} {statusColors[appt.status] || 'text-bone-muted'}">{statusLabels[appt.status] || appt.status}</span>
+                    </div>
+                    <span class="block mt-1 font-body text-sm text-bone truncate">{appt.clientName}</span>
+                    <span class="block font-body text-xs text-bone-muted truncate">{appt.serviceName} · {formatDate(appt.date)}</span>
+                  </button>
+                {/each}
+              </div>
+            {/if}
           {/if}
         </div>
       {/if}
@@ -1065,35 +1620,67 @@
                 <span class="px-2 py-0.5 bg-surface-base border border-white/10 text-xs font-body text-bone-muted shrink-0">{col.appointments.length}</span>
               </div>
 
-              {#each col.timeOff as entry (entry.id)}
-                <div class="mb-2 border border-amber-400/20 bg-amber-400/10 p-3">
-                  <div class="flex items-center gap-2 font-body text-xs text-amber-300"><CalendarOff size={14} /> Afwezig</div>
-                  <div class="mt-1 font-body text-xs text-bone">{formatTimeOffPeriod(entry)}</div>
-                  {#if entry.reason}<div class="mt-0.5 truncate font-body text-xs text-bone-muted">{entry.reason}</div>{/if}
-                </div>
-              {/each}
-
-              {#if col.appointments.length === 0}
-                <div class="border border-dashed border-white/10 p-8 text-center">
-                  <p class="text-bone-muted/60 text-sm font-body">Geen afspraken</p>
-                </div>
-              {:else}
-                <div class="space-y-2">
-                  {#each col.appointments as appt (appt.id)}
-                    <button
-                      type="button"
-                      onclick={() => openDetail(appt)}
-                      class="w-full text-left bg-surface-base border border-white/5 hover:border-gold-500/20 p-3 transition-colors"
-                    >
-                      <div class="flex items-center justify-between gap-2">
-                        <span class="font-display text-sm text-gold-500 tabular-nums">{appt.timeSlot.slice(0, 5)}</span>
-                        <span class="px-1.5 py-0.5 text-[10px] font-body border shrink-0 {statusBadgeBg[appt.status] || 'bg-surface-low border-white/10'} {statusColors[appt.status] || 'text-bone-muted'}">{statusLabels[appt.status] || appt.status}</span>
+              {#if col.dayTimeline}
+                {@render personDayBanners(col.dayTimeline.fullDayShopClosures, col.dayTimeline.fullDayTimeOff)}
+                {#if col.dayTimeline.fullDayShopClosures.length === 0 && col.dayTimeline.fullDayTimeOff.length === 0 && col.dayTimeline.items.length === 0}
+                  <div class="border border-dashed border-white/10 p-8 text-center">
+                    <p class="text-bone-muted/60 text-sm font-body">Geen afspraken</p>
+                  </div>
+                {:else}
+                  {@render personTimelineItems(col.dayTimeline.items, personAnchor, col.id)}
+                {/if}
+              {:else if col.weekDays}
+                {#if col.weekDays.length === 0}
+                  <div class="border border-dashed border-white/10 p-8 text-center">
+                    <p class="text-bone-muted/60 text-sm font-body">Geen afspraken of werktijden</p>
+                  </div>
+                {:else}
+                  <div class="space-y-4">
+                    {#each col.weekDays as day (day.dateKey)}
+                      <div>
+                        <div class="flex items-center gap-2 mb-2">
+                          <span class="font-body text-[11px] uppercase tracking-wider text-bone-muted capitalize shrink-0">{day.label}</span>
+                          <div class="flex-1 h-px bg-white/5"></div>
+                        </div>
+                        {@render personDayBanners(day.fullDayShopClosures, day.fullDayTimeOff)}
+                        {#if day.items.length > 0}
+                          {@render personTimelineItems(day.items, day.dateKey, col.id)}
+                        {/if}
                       </div>
-                      <span class="block mt-1 font-body text-sm text-bone truncate">{appt.clientName}</span>
-                      <span class="block font-body text-xs text-bone-muted truncate">{appt.serviceName} · {formatDate(appt.date)}</span>
-                    </button>
-                  {/each}
-                </div>
+                    {/each}
+                  </div>
+                {/if}
+              {:else}
+                {#each col.timeOff as entry (entry.id)}
+                  <div class="mb-2 border border-amber-400/20 bg-amber-400/10 p-3">
+                    <div class="flex items-center gap-2 font-body text-xs text-amber-300"><CalendarOff size={14} /> Afwezig</div>
+                    <div class="mt-1 font-body text-xs text-bone">{formatTimeOffPeriod(entry)}</div>
+                    {#if entry.reason}<div class="mt-0.5 truncate font-body text-xs text-bone-muted">{entry.reason}</div>{/if}
+                  </div>
+                {/each}
+
+                {#if col.appointments.length === 0}
+                  <div class="border border-dashed border-white/10 p-8 text-center">
+                    <p class="text-bone-muted/60 text-sm font-body">Geen afspraken</p>
+                  </div>
+                {:else}
+                  <div class="space-y-2">
+                    {#each col.appointments as appt (appt.id)}
+                      <button
+                        type="button"
+                        onclick={() => openDetail(appt)}
+                        class="w-full text-left bg-surface-base border border-white/5 hover:border-gold-500/20 p-3 transition-colors"
+                      >
+                        <div class="flex items-center justify-between gap-2">
+                          <span class="font-display text-sm text-gold-500 tabular-nums">{appt.timeSlot.slice(0, 5)}</span>
+                          <span class="px-1.5 py-0.5 text-[10px] font-body border shrink-0 {statusBadgeBg[appt.status] || 'bg-surface-low border-white/10'} {statusColors[appt.status] || 'text-bone-muted'}">{statusLabels[appt.status] || appt.status}</span>
+                        </div>
+                        <span class="block mt-1 font-body text-sm text-bone truncate">{appt.clientName}</span>
+                        <span class="block font-body text-xs text-bone-muted truncate">{appt.serviceName} · {formatDate(appt.date)}</span>
+                      </button>
+                    {/each}
+                  </div>
+                {/if}
               {/if}
             </div>
           {/each}
@@ -1103,7 +1690,75 @@
   {/if}
 {:else}
   <!-- Card List View -->
-  {#if filteredAppointments.length === 0}
+  <div class="bg-surface-base border border-white/5 p-4 mb-4 space-y-3">
+    <div class="flex flex-wrap gap-2">
+      {#each listPresetLabels as preset}
+        <button
+          type="button"
+          onclick={() => applyListPreset(preset.key)}
+          class="px-3 py-1.5 text-xs font-body transition-colors border {listPreset === preset.key ? 'bg-gold-500 text-surface border-gold-500' : 'bg-surface-low text-bone-muted border-white/10 hover:text-bone'}"
+        >
+          {preset.label}
+        </button>
+      {/each}
+    </div>
+
+    <div class="flex flex-wrap items-end gap-3">
+      <label class="block">
+        <span class="mb-1 block font-body text-[11px] text-bone-muted">Van</span>
+        <input
+          type="date"
+          bind:value={listStartDate}
+          onchange={handleCustomDateChange}
+          class="bg-surface-low border border-white/10 px-3 py-1.5 text-xs font-body text-bone focus:outline-none focus:border-gold-500"
+        />
+      </label>
+      <label class="block">
+        <span class="mb-1 block font-body text-[11px] text-bone-muted">Tot</span>
+        <input
+          type="date"
+          bind:value={listEndDate}
+          min={listStartDate || undefined}
+          onchange={handleCustomDateChange}
+          class="bg-surface-low border border-white/10 px-3 py-1.5 text-xs font-body text-bone focus:outline-none focus:border-gold-500"
+        />
+      </label>
+
+      <button
+        type="button"
+        onclick={() => listSort = listSort === 'asc' ? 'desc' : 'asc'}
+        class="inline-flex items-center gap-1.5 bg-surface-low border border-white/10 px-3 py-1.5 text-xs font-body text-bone-muted hover:text-bone transition-colors md:ml-auto"
+      >
+        <ArrowUpDown size={13} />
+        {listSort === 'asc' ? 'Eerstvolgende eerst' : 'Nieuwste eerst'}
+      </button>
+
+      {#if isLoadingCalendar}
+        <span class="text-xs text-bone-muted font-body animate-pulse">Laden...</span>
+      {/if}
+    </div>
+  </div>
+
+  <div class="grid grid-cols-2 sm:grid-cols-4 gap-2 mb-5">
+    <div class="bg-surface-base border border-white/5 px-3 py-2.5">
+      <span class="block font-body text-[11px] text-bone-muted">In selectie</span>
+      <span class="mt-0.5 block font-display text-lg text-bone tabular-nums">{listStats.visible}</span>
+    </div>
+    <div class="bg-surface-base border border-white/5 px-3 py-2.5">
+      <span class="block font-body text-[11px] text-bone-muted">Bevestigd</span>
+      <span class="mt-0.5 block font-display text-lg text-gold-500 tabular-nums">{listStats.confirmed}</span>
+    </div>
+    <div class="bg-surface-base border border-white/5 px-3 py-2.5">
+      <span class="block font-body text-[11px] text-bone-muted">Afgerond</span>
+      <span class="mt-0.5 block font-display text-lg text-green-400 tabular-nums">{listStats.completed}</span>
+    </div>
+    <div class="bg-surface-base border border-white/5 px-3 py-2.5">
+      <span class="block font-body text-[11px] text-bone-muted">Geannuleerd / No-show</span>
+      <span class="mt-0.5 block font-display text-lg text-red-400 tabular-nums">{listStats.cancelledOrNoShow}</span>
+    </div>
+  </div>
+
+  {#if listAppointments.length === 0}
     <div class="bg-surface-base border border-white/5 p-16 text-center">
       <div class="w-16 h-16 mx-auto mb-4 rounded-full bg-surface-low flex items-center justify-center">
         <svg class="w-7 h-7 text-bone-muted/30" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -1237,14 +1892,16 @@
       {/each}
     </div>
 
-    <!-- Infinite scroll sentinel -->
-    <div bind:this={loadMoreRef} class="h-12 flex items-center justify-center">
-      {#if isLoadingMore}
-        <span class="text-bone-muted text-sm font-body animate-pulse">Meer afspraken laden...</span>
-      {:else if hasMore}
-        <span class="text-bone-muted/40 text-xs font-body">Scroll voor meer</span>
-      {/if}
-    </div>
+    {#if listPreset === 'all'}
+      <!-- Infinite scroll sentinel -->
+      <div bind:this={loadMoreRef} class="h-12 flex items-center justify-center">
+        {#if isLoadingMore}
+          <span class="text-bone-muted text-sm font-body animate-pulse">Meer afspraken laden...</span>
+        {:else if hasMore}
+          <span class="text-bone-muted/40 text-xs font-body">Scroll voor meer</span>
+        {/if}
+      </div>
+    {/if}
   {/if}
 {/if}
 
@@ -1337,7 +1994,22 @@
           <span class="font-body text-label text-bone-muted">Barber</span>
           <span class="font-body text-bone text-right break-words">{selectedAppointment.barberName || 'Geen voorkeur'}</span>
         </div>
+        {#if selectedAppointment.clientNotes}
+          <div class="border border-gold-500/20 bg-surface-low p-3">
+            <span class="block text-[11px] font-body uppercase tracking-wider text-gold-500 mb-1">Klantnotities</span>
+            <p class="text-xs font-body text-bone whitespace-pre-wrap">{selectedAppointment.clientNotes}</p>
+          </div>
+        {/if}
       </div>
+
+      {#if selectedAppointment.clientId}
+        <a
+          href="/admin/clients?clientId={selectedAppointment.clientId}"
+          class="mt-4 inline-flex w-full items-center justify-center gap-2 border border-white/10 bg-surface-low px-4 py-2 font-body text-xs text-bone hover:border-gold-500/40 transition-colors"
+        >
+          <UserRound size={14} /> Klantprofiel bekijken
+        </a>
+      {/if}
 
       {#if canEditAppointments}
         <button onclick={startEditingAppointment} class="mt-6 inline-flex w-full items-center justify-center gap-2 border border-gold-500/30 bg-gold-500/10 px-4 py-2.5 font-body text-sm text-gold-500 hover:bg-gold-500 hover:text-surface"><Pencil size={15} /> Afspraak bewerken</button>

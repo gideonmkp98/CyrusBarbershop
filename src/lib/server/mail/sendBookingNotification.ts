@@ -29,10 +29,8 @@ export async function sendBookingNotification(
     return { ok: false, reason: 'Owner notification email not configured' };
   }
 
-  if (!options.clientEmail || !isValidEmail(options.clientEmail)) {
-    console.warn('[MAIL] Invalid client email; skipping booking notification (no Reply-To).');
-    return { ok: false, reason: 'Invalid client email address' };
-  }
+  const trimmedClientEmail = options.clientEmail?.trim() || '';
+  const replyTo = trimmedClientEmail && isValidEmail(trimmedClientEmail) ? trimmedClientEmail : undefined;
 
   const transporter = getTransporter();
   if (!transporter) {
@@ -50,8 +48,8 @@ export async function sendBookingNotification(
       subject,
       text,
       html,
-      // Reply-To is the customer's email so the owner can respond directly.
-      replyTo: options.clientEmail
+      // Reply-To is the customer's email when available so the owner can respond directly.
+      ...(replyTo ? { replyTo } : {})
     });
 
     console.info(`[MAIL] Booking notification sent to ${ownerEmail}: ${info.messageId || 'no-message-id'}`);

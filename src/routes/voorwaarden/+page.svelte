@@ -1,19 +1,30 @@
 <script lang="ts">
+  import { buildBreadcrumbSchema, safeJsonLd } from '$lib/seo';
+
   const updatedAt = '8 september 2026';
+  const pageTitle = 'Algemene Voorwaarden | Cyrus Barbershop Leiden';
+  const pageDescription =
+    'Algemene voorwaarden van Cyrus Barbershop in Leiden voor afspraken, annuleren, no-shows, prijzen en behandelingen.';
+  const breadcrumbSchema = buildBreadcrumbSchema([
+    { name: 'Home', path: '/' },
+    { name: 'Algemene voorwaarden', path: '/voorwaarden' }
+  ]);
 </script>
 
 <svelte:head>
-  <title>Algemene Voorwaarden - Cyrus Barbershop</title>
-  <meta
-    name="description"
-    content="Algemene voorwaarden van Cyrus Barbershop voor afspraken, annuleren, no-shows, prijzen en behandelingen."
-  />
+  <title>{pageTitle}</title>
+  <meta name="description" content={pageDescription} />
+  <meta property="og:title" content={pageTitle} />
+  <meta property="og:description" content={pageDescription} />
+  <meta name="twitter:title" content={pageTitle} />
+  <meta name="twitter:description" content={pageDescription} />
+  {@html `<script type="application/ld+json">${safeJsonLd(breadcrumbSchema)}</script>`}
 </svelte:head>
 
 <section class="pt-32 pb-20 bg-surface min-h-screen">
   <div class="max-w-[900px] mx-auto px-6 md:px-8">
     <p class="font-body text-label text-gold-500 mb-4">Laatst bijgewerkt: {updatedAt}</p>
-    <h1 class="font-display text-heading text-bone mb-6">Algemene Voorwaarden</h1>
+    <h1 class="font-display text-heading text-bone mb-6 break-words">Algemene Voorwaarden</h1>
     <p class="font-body text-body text-bone-muted leading-relaxed mb-10">
       Deze voorwaarden gelden voor afspraken, behandelingen en contact via Cyrus Barbershop. Door een afspraak te maken ga je akkoord met deze voorwaarden.
     </p>

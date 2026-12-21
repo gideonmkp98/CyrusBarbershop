@@ -20,6 +20,8 @@
     employeeName: string;
     startDate: string;
     endDate: string;
+    startTime: string | null;
+    endTime: string | null;
     reason: string | null;
     status: 'pending' | 'approved' | 'rejected';
     entryType: 'request' | 'direct';
@@ -35,8 +37,11 @@
 
   let entries = $derived<TimeOffEntry[]>(data.entries ?? []);
   let staffId = $state<number | null>(data.mayReview ? (data.staff[0]?.id ?? null) : data.user?.id ?? null);
+  let mode = $state<'days' | 'hours'>('days');
   let startDate = $state(today);
   let endDate = $state(today);
+  let startTime = $state('09:00');
+  let endTime = $state('12:00');
   let reason = $state('');
   let submitting = $state(false);
   let directConflicts = $state<Conflict[]>([]);
@@ -67,27 +72,68 @@
     });
   }
 
+  function resetConfirmation() {
+    directConflicts = [];
+    directNeedsConfirmation = false;
+  }
+
+  function setMode(nextMode: 'days' | 'hours') {
+    if (mode === nextMode) return;
+    mode = nextMode;
+    resetConfirmation();
+  }
+
   function periodLabel(entry: TimeOffEntry) {
+    if (entry.startTime && entry.endTime) {
+      return `${formatDate(entry.startDate)} · ${entry.startTime.slice(0, 5)} - ${entry.endTime.slice(0, 5)}`;
+    }
     return entry.startDate === entry.endDate
       ? formatDate(entry.startDate)
       : `${formatDate(entry.startDate)} - ${formatDate(entry.endDate)}`;
   }
 
   async function submitTimeOff(confirmConflicts = false) {
-    if (!staffId || !startDate || !endDate) return;
+    if (!staffId || !startDate) return;
+    if (mode === 'days' && !endDate) return;
+    if (mode === 'hours') {
+      if (!startTime || !endTime) {
+        toast.error('Vul zowel een begin- als eindtijd in');
+        return;
+      }
+      if (startTime >= endTime) {
+        toast.error('De eindtijd moet na de begintijd liggen');
+        return;
+      }
+    }
+
     submitting = true;
     try {
+      const payload = mode === 'hours'
+        ? {
+            staffId,
+            startDate,
+            endDate: startDate,
+            startTime,
+            endTime,
+            reason,
+            direct: data.mayReview,
+            confirmConflicts
+          }
+        : {
+            staffId,
+            startDate,
+            endDate,
+            startTime: null,
+            endTime: null,
+            reason,
+            direct: data.mayReview,
+            confirmConflicts
+          };
+
       const response = await fetch('/admin/api/time-off', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          staffId,
-          startDate,
-          endDate,
-          reason,
-          direct: data.mayReview,
-          confirmConflicts
-        })
+        body: JSON.stringify(payload)
       });
       const result = await response.json();
       if (!response.ok) {
@@ -102,8 +148,7 @@
 
       toast.success(data.mayReview ? 'Afwezigheid opgeslagen' : 'Aanvraag ingediend');
       reason = '';
-      directConflicts = [];
-      directNeedsConfirmation = false;
+      resetConfirmation();
       await invalidateAll();
     } catch {
       toast.error('Afwezigheid kon niet worden opgeslagen');
@@ -186,20 +231,39 @@
       <h1 class="mt-3 font-display text-heading text-bone">Afwezigheid</h1>
       <p class="mt-2 max-w-2xl font-body text-sm leading-6 text-bone-muted">
         {data.mayReview
-          ? 'Beheer vrije dagen en beoordeel aanvragen van medewerkers.'
-          : 'Vraag vrije dagen aan en volg de status van je aanvragen.'}
+          ? 'Beheer vrije dagen en uren en beoordeel aanvragen van medewerkers.'
+          : 'Vraag vrije dagen of uren aan en volg de status van je aanvragen.'}
       </p>
     </div>
   </header>
 
   <section class="border border-white/5 bg-surface-base">
-    <div class="border-b border-white/5 p-5">
+    <div class="flex flex-wrap items-center justify-between gap-4 border-b border-white/5 p-5">
       <div class="flex items-center gap-3">
         <CalendarOff size={20} class="text-gold-500" />
         <div>
           <h2 class="font-display text-subheading text-bone">{data.mayReview ? 'Medewerker afwezig maken' : 'Vrij aanvragen'}</h2>
-          <p class="mt-1 font-body text-xs text-bone-muted">Volledige dagen, inclusief begin- en einddatum.</p>
+          <p class="mt-1 font-body text-xs text-bone-muted">
+            {mode === 'days'
+              ? 'Volledige dagen, inclusief begin- en einddatum.'
+              : 'Specifieke uren op één dag, bijvoorbeeld voor een paar uur vrij.'}
+          </p>
         </div>
+      </div>
+
+      <div class="inline-flex border border-white/10 bg-surface-low p-0.5">
+        <button
+          type="button"
+          onclick={() => setMode('days')}
+          aria-pressed={mode === 'days'}
+          class="px-3 py-1.5 font-body text-xs transition-colors {mode === 'days' ? 'bg-gold-500 text-surface' : 'text-bone-muted hover:text-bone'}"
+        >Hele dag(en)</button>
+        <button
+          type="button"
+          onclick={() => setMode('hours')}
+          aria-pressed={mode === 'hours'}
+          class="px-3 py-1.5 font-body text-xs transition-colors {mode === 'hours' ? 'bg-gold-500 text-surface' : 'text-bone-muted hover:text-bone'}"
+        >Specifieke uren</button>
       </div>
     </div>
 
@@ -207,7 +271,7 @@
       {#if data.mayReview}
         <label class="block xl:col-span-1">
           <span class="mb-2 block font-body text-xs text-bone-muted">Medewerker</span>
-          <select bind:value={staffId} required class="w-full border border-white/10 bg-surface-low px-3 py-2.5 font-body text-sm text-bone focus:border-gold-500 focus:outline-none">
+          <select bind:value={staffId} onchange={resetConfirmation} required class="w-full border border-white/10 bg-surface-low px-3 py-2.5 font-body text-sm text-bone focus:border-gold-500 focus:outline-none">
             {#each data.staff as member}
               <option value={member.id}>{member.displayName}</option>
             {/each}
@@ -215,17 +279,34 @@
         </label>
       {/if}
 
-      <label class="block">
-        <span class="mb-2 block font-body text-xs text-bone-muted">Van</span>
-        <input type="date" bind:value={startDate} min={today} required class="w-full min-w-0 border border-white/10 bg-surface-low px-3 py-2.5 font-body text-sm text-bone focus:border-gold-500 focus:outline-none" />
-      </label>
-      <label class="block">
-        <span class="mb-2 block font-body text-xs text-bone-muted">Tot en met</span>
-        <input type="date" bind:value={endDate} min={startDate || today} required class="w-full min-w-0 border border-white/10 bg-surface-low px-3 py-2.5 font-body text-sm text-bone focus:border-gold-500 focus:outline-none" />
-      </label>
+      {#if mode === 'days'}
+        <label class="block">
+          <span class="mb-2 block font-body text-xs text-bone-muted">Van</span>
+          <input type="date" bind:value={startDate} oninput={resetConfirmation} min={today} required class="w-full min-w-0 border border-white/10 bg-surface-low px-3 py-2.5 font-body text-sm text-bone focus:border-gold-500 focus:outline-none" />
+        </label>
+        <label class="block">
+          <span class="mb-2 block font-body text-xs text-bone-muted">Tot en met</span>
+          <input type="date" bind:value={endDate} oninput={resetConfirmation} min={startDate || today} required class="w-full min-w-0 border border-white/10 bg-surface-low px-3 py-2.5 font-body text-sm text-bone focus:border-gold-500 focus:outline-none" />
+        </label>
+      {:else}
+        <label class="block">
+          <span class="mb-2 block font-body text-xs text-bone-muted">Datum</span>
+          <input type="date" bind:value={startDate} oninput={resetConfirmation} min={today} required class="w-full min-w-0 border border-white/10 bg-surface-low px-3 py-2.5 font-body text-sm text-bone focus:border-gold-500 focus:outline-none" />
+        </label>
+        <div class="grid grid-cols-2 gap-3">
+          <label class="block">
+            <span class="mb-2 block font-body text-xs text-bone-muted">Van tijd</span>
+            <input type="time" bind:value={startTime} oninput={resetConfirmation} required class="w-full min-w-0 border border-white/10 bg-surface-low px-3 py-2.5 font-body text-sm text-bone focus:border-gold-500 focus:outline-none" />
+          </label>
+          <label class="block">
+            <span class="mb-2 block font-body text-xs text-bone-muted">Tot tijd</span>
+            <input type="time" bind:value={endTime} oninput={resetConfirmation} required class="w-full min-w-0 border border-white/10 bg-surface-low px-3 py-2.5 font-body text-sm text-bone focus:border-gold-500 focus:outline-none" />
+          </label>
+        </div>
+      {/if}
       <label class="block {data.mayReview ? '' : 'md:col-span-2'}">
         <span class="mb-2 block font-body text-xs text-bone-muted">Reden <span class="text-bone-muted/60">(optioneel)</span></span>
-        <input bind:value={reason} maxlength="500" placeholder="Bijv. vakantie" class="w-full border border-white/10 bg-surface-low px-3 py-2.5 font-body text-sm text-bone placeholder:text-bone-muted/40 focus:border-gold-500 focus:outline-none" />
+        <input bind:value={reason} maxlength="500" placeholder={mode === 'hours' ? 'Bijv. tandarts of eerder weg' : 'Bijv. vakantie'} class="w-full border border-white/10 bg-surface-low px-3 py-2.5 font-body text-sm text-bone placeholder:text-bone-muted/40 focus:border-gold-500 focus:outline-none" />
       </label>
 
       {#if directNeedsConfirmation}
@@ -282,6 +363,9 @@
                 <div class="flex flex-wrap items-center gap-2">
                   <h3 class="font-display text-lg text-bone">{entry.employeeName}</h3>
                   <span class="border px-2 py-0.5 font-body text-[11px] {statusClass[entry.status]}">{statusLabel[entry.status]}</span>
+                  {#if entry.startTime && entry.endTime}
+                    <span class="border border-white/10 bg-surface-low px-2 py-0.5 font-body text-[11px] text-bone-muted">Vrije uren</span>
+                  {/if}
                   {#if entry.entryType === 'direct'}
                     <span class="border border-white/10 bg-surface-low px-2 py-0.5 font-body text-[11px] text-bone-muted">Direct ingevoerd</span>
                   {/if}

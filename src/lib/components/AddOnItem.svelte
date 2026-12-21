@@ -17,26 +17,28 @@
 
 <label
   use:reveal={revealOpts || {}}
-  class="add-on-item flex items-center gap-4 p-4 md:p-5 border cursor-pointer transition-all w-full text-left bg-transparent"
+  class="add-on-item flex items-start sm:items-center gap-3 sm:gap-4 p-4 md:p-5 border cursor-pointer transition-all w-full text-left bg-transparent"
   class:checked
 >
   <input
     type="checkbox"
     {checked}
     onchange={() => onToggle(id)}
-    class="w-5 h-5 accent-gold-500 shrink-0"
+    class="w-5 h-5 mt-0.5 sm:mt-0 accent-gold-500 shrink-0"
   />
   <div class="flex-1 min-w-0">
-    <div class="flex items-center gap-3">
-      <span class="font-display text-body font-medium text-bone">{name}</span>
-      <span class="leader"></span>
-      <span class="font-display text-body text-gold-500">+€{price}</span>
+    <div class="flex items-baseline justify-between gap-3">
+      <span class="font-display text-body font-medium text-bone min-w-0">{name}</span>
+      <span class="leader hidden sm:block"></span>
+      <span class="font-display text-body text-gold-500 shrink-0 whitespace-nowrap">+€{price}</span>
     </div>
-    {#if description}
-      <p class="text-bone-muted text-xs mt-1 line-clamp-1">{description}</p>
-    {/if}
+    <div class="flex flex-wrap items-center gap-x-3 gap-y-1 mt-1">
+      <span class="font-body text-xs text-bone-muted shrink-0">+{duration} min</span>
+      {#if description}
+        <p class="text-bone-muted text-xs line-clamp-2 sm:line-clamp-1">{description}</p>
+      {/if}
+    </div>
   </div>
-  <span class="font-body text-xs text-bone-muted shrink-0">+{duration} min</span>
 </label>
 
 <style>

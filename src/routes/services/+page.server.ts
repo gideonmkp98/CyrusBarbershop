@@ -1,14 +1,7 @@
-import { db } from '$lib/server/db/index';
-import { services } from '$lib/server/db/schema';
-import { eq, asc } from 'drizzle-orm';
+import { getActiveServices } from '$lib/server/shop-info';
 import type { PageServerLoad } from './$types';
 
 export const load: PageServerLoad = async () => {
-  const result = await db
-    .select()
-    .from(services)
-    .where(eq(services.isActive, true))
-    .orderBy(asc(services.displayOrder));
-
+  const result = await getActiveServices();
   return { services: result };
 };

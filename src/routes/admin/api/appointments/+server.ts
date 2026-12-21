@@ -1,10 +1,14 @@
 import { json } from '@sveltejs/kit';
 import { db } from '$lib/server/db';
-import { appointments, appointmentAddOns, services, staffTimeOff, users } from '$lib/server/db/schema';
+import { appointments, appointmentAddOns, clients, services, staffTimeOff, users } from '$lib/server/db/schema';
 import { appointmentRescheduleSchema, appointmentSchema } from '$lib/utils/validation';
-import { eq, and, sql, desc } from 'drizzle-orm';
+import { eq, and, sql, desc, inArray } from 'drizzle-orm';
 import { appointmentStaffScope } from '$lib/server/appointment-scope';
-import { SchedulingError, formatDateKey, validateAppointmentConfiguration } from '$lib/server/scheduling';
+import { SchedulingError, formatDateKey, formatTimeKey, validateAppointmentConfiguration } from '$lib/server/scheduling';
+import { ClientError, resolveOrCreateClientForAppointment } from '$lib/server/clients';
+import { sendBookingConfirmation } from '$lib/server/mail/sendBookingConfirmation';
+import { sendBookingNotification } from '$lib/server/mail/sendBookingNotification';
+import { PUBLIC_SITE_URL } from '$env/static/public';
 import type { RequestHandler } from './$types';
 
 async function loadApprovedTimeOff(user: NonNullable<App.Locals['user']>, startDate?: string | null, endDate?: string | null) {
@@ -19,6 +23,8 @@ async function loadApprovedTimeOff(user: NonNullable<App.Locals['user']>, startD
       staffId: staffTimeOff.staffId,
       startDate: staffTimeOff.startDate,
       endDate: staffTimeOff.endDate,
+      startTime: staffTimeOff.startTime,
+      endTime: staffTimeOff.endTime,
       reason: staffTimeOff.reason,
       employeeName: users.displayName
     })
@@ -29,7 +35,33 @@ async function loadApprovedTimeOff(user: NonNullable<App.Locals['user']>, startD
   return rows.map((entry) => ({
     ...entry,
     startDate: formatDateKey(entry.startDate),
-    endDate: formatDateKey(entry.endDate)
+    endDate: formatDateKey(entry.endDate),
+    startTime: formatTimeKey(entry.startTime),
+    endTime: formatTimeKey(entry.endTime)
+  }));
+}
+
+async function attachAddOnDurations<T extends { id: number; duration: number | null; date: Date | string }>(rows: T[]) {
+  const addOnDurations = new Map<number, number>();
+  if (rows.length > 0) {
+    const addOnRows = await db
+      .select({
+        appointmentId: appointmentAddOns.appointmentId,
+        duration: appointmentAddOns.duration
+      })
+      .from(appointmentAddOns)
+      .where(inArray(appointmentAddOns.appointmentId, rows.map((r) => r.id)));
+    for (const row of addOnRows) {
+      addOnDurations.set(row.appointmentId, (addOnDurations.get(row.appointmentId) ?? 0) + row.duration);
+    }
+  }
+
+  return rows.map((apt) => ({
+    ...apt,
+    duration: (apt.duration ?? 30) + (addOnDurations.get(apt.id) ?? 0),
+    date: apt.date instanceof Date
+      ? `${apt.date.getFullYear()}-${String(apt.date.getMonth() + 1).padStart(2, '0')}-${String(apt.date.getDate()).padStart(2, '0')}`
+      : apt.date
   }));
 }
 
@@ -46,7 +78,7 @@ export const POST: RequestHandler = async ({ request, locals }) => {
       return json({ error: 'Validatie mislukt', issues: parsed.error.issues }, { status: 400 });
     }
 
-    const { serviceId, staffId, date, timeSlot, clientName, clientEmail, clientPhone, notes, addOnIds } = parsed.data;
+    const { serviceId, staffId, clientId, date, timeSlot, clientName, clientEmail, clientPhone, notes, addOnIds } = parsed.data;
     // Staff may only create appointments assigned to themselves.
     const assignedStaffId = locals.user.role === 'staff' ? locals.user.id : staffId ?? null;
 
@@ -58,14 +90,21 @@ export const POST: RequestHandler = async ({ request, locals }) => {
         timeSlot,
         addOnIds
       });
+      const linkedClient = await resolveOrCreateClientForAppointment(tx, {
+        clientId,
+        clientName,
+        clientEmail,
+        clientPhone
+      });
       const insertResult = await tx.insert(appointments).values({
           serviceId,
           staffId: configuration.resolvedStaffId,
+          clientId: linkedClient.clientId,
           date: configuration.appointmentDate,
           timeSlot,
-          clientName,
-          clientEmail: clientEmail || '',
-          clientPhone: clientPhone || null,
+          clientName: linkedClient.clientName,
+          clientEmail: linkedClient.clientEmail,
+          clientPhone: linkedClient.clientPhone,
           notes: notes || null,
           status: 'confirmed'
         });
@@ -81,8 +120,68 @@ export const POST: RequestHandler = async ({ request, locals }) => {
             }))
           );
       }
-      return { appointmentId, configuration };
+      return { appointmentId, configuration, linkedClient };
     });
+
+    // Send confirmation email to the client (when an email address is available)
+    // and notify the owner. Failures are logged and never fail the booking.
+    try {
+      const addOnTotalPrice = created.configuration.addOns.reduce(
+        (sum: number, addOn: any) => sum + Number.parseFloat(addOn.price || '0'),
+        Number.parseFloat(created.configuration.service.price || '0')
+      );
+      const totalPrice = Number.isFinite(addOnTotalPrice)
+        ? addOnTotalPrice
+        : created.configuration.service.price;
+      const mappedAddOns = created.configuration.addOns.map((addOn: any) => ({
+        name: addOn.name,
+        price: addOn.price
+      }));
+      const siteUrl = PUBLIC_SITE_URL || 'https://cyrusbarbershop.nl';
+      const recipientEmail = created.linkedClient.clientEmail?.trim() || '';
+
+      if (recipientEmail) {
+        const mailResult = await sendBookingConfirmation({
+          to: recipientEmail,
+          clientName: created.linkedClient.clientName,
+          serviceName: created.configuration.service.name,
+          barberName: created.configuration.barberName,
+          date,
+          time: timeSlot,
+          duration: created.configuration.totalDuration,
+          price: totalPrice,
+          notes: notes || null,
+          siteUrl,
+          appointmentId: created.appointmentId,
+          addOns: mappedAddOns
+        });
+        if (!mailResult.ok) {
+          console.error('[ADMIN_BOOKING] Confirmation email not sent:', mailResult.reason);
+        }
+      }
+
+      const notifyResult = await sendBookingNotification({
+        clientName: created.linkedClient.clientName,
+        clientEmail: recipientEmail || null,
+        clientPhone: created.linkedClient.clientPhone || null,
+        serviceName: created.configuration.service.name,
+        barberName: created.configuration.barberName,
+        date,
+        time: timeSlot,
+        duration: created.configuration.totalDuration,
+        price: totalPrice,
+        notes: notes || null,
+        siteUrl,
+        appointmentId: created.appointmentId,
+        addOns: mappedAddOns,
+        source: 'admin'
+      });
+      if (!notifyResult.ok) {
+        console.error('[ADMIN_BOOKING] Owner notification not sent:', notifyResult.reason);
+      }
+    } catch (mailError) {
+      console.error('[ADMIN_BOOKING] Unexpected error while sending booking emails:', mailError);
+    }
 
     return json({
       success: true,
@@ -91,10 +190,13 @@ export const POST: RequestHandler = async ({ request, locals }) => {
         id: created.appointmentId,
         date,
         timeSlot,
-        clientName,
-        clientEmail: clientEmail || '',
-        clientPhone: clientPhone || null,
+        clientId: created.linkedClient.clientId,
+        clientName: created.linkedClient.clientName,
+        clientEmail: created.linkedClient.clientEmail,
+        clientPhone: created.linkedClient.clientPhone,
+        clientNotes: created.linkedClient.clientNotes ?? null,
         serviceName: created.configuration.service.name,
+        duration: created.configuration.totalDuration,
         status: 'confirmed',
         barberName: created.configuration.barberName,
         staffId: created.configuration.resolvedStaffId,
@@ -102,7 +204,7 @@ export const POST: RequestHandler = async ({ request, locals }) => {
       }
     }, { status: 201 });
   } catch (error: any) {
-    if (error instanceof SchedulingError) {
+    if (error instanceof SchedulingError || error instanceof ClientError) {
       return json({ error: error.message, code: error.code }, { status: error.status });
     }
     console.error('Fout bij aanmaken afspraak:', error);
@@ -224,7 +326,8 @@ export const GET: RequestHandler = async ({ url, locals }) => {
     const startDate = url.searchParams.get('startDate');
     const endDate = url.searchParams.get('endDate');
     const cursor = url.searchParams.get('cursor');
-    const limit = parseInt(url.searchParams.get('limit') || '50', 10);
+    const parsedLimit = parseInt(url.searchParams.get('limit') || '50', 10);
+    const limit = Number.isFinite(parsedLimit) ? Math.min(Math.max(parsedLimit, 1), 500) : 50;
 
     if (appointmentIdParam) {
       const appointmentId = parseInt(appointmentIdParam, 10);
@@ -261,10 +364,13 @@ export const GET: RequestHandler = async ({ url, locals }) => {
           id: appointments.id,
           date: appointments.date,
           timeSlot: appointments.timeSlot,
-          clientName: appointments.clientName,
-          clientEmail: appointments.clientEmail,
-          clientPhone: appointments.clientPhone,
+          clientId: appointments.clientId,
+          clientName: sql<string>`COALESCE(${clients.name}, ${appointments.clientName})`,
+          clientEmail: sql<string>`CASE WHEN ${clients.id} IS NOT NULL THEN COALESCE(${clients.email}, '') ELSE ${appointments.clientEmail} END`,
+          clientPhone: sql<string | null>`CASE WHEN ${clients.id} IS NOT NULL THEN ${clients.phone} ELSE ${appointments.clientPhone} END`,
+          clientNotes: clients.notes,
           serviceName: services.name,
+          duration: services.duration,
           status: appointments.status,
           barberName: users.displayName,
           staffId: appointments.staffId,
@@ -273,26 +379,21 @@ export const GET: RequestHandler = async ({ url, locals }) => {
         .from(appointments)
         .innerJoin(services, eq(appointments.serviceId, services.id))
         .leftJoin(users, eq(appointments.staffId, users.id))
+        .leftJoin(clients, eq(appointments.clientId, clients.id))
         .where(whereClause)
         .orderBy(desc(appointments.date))
         .limit(limit + 1); // Fetch one extra to check if there's more
 
-      const formatted = result.map(apt => ({
-        ...apt,
-        date: apt.date instanceof Date
-          ? `${apt.date.getFullYear()}-${String(apt.date.getMonth() + 1).padStart(2, '0')}-${String(apt.date.getDate()).padStart(2, '0')}`
-          : apt.date
-      }));
-
       // Check if there are more results
       let hasMore = false;
       let nextCursor: string | null = null;
-      if (formatted.length > limit) {
+      if (result.length > limit) {
         hasMore = true;
-        const lastItem = formatted.pop(); // Remove the extra item
+        const lastItem = result.pop(); // Remove the extra item
         nextCursor = lastItem ? String(lastItem.id) : null;
       }
 
+      const formatted = await attachAddOnDurations(result);
       const timeOff = await loadApprovedTimeOff(locals.user, startDate, endDate);
       return json({ appointments: formatted, timeOff, hasMore, nextCursor });
     }
@@ -311,10 +412,13 @@ export const GET: RequestHandler = async ({ url, locals }) => {
           id: appointments.id,
           date: appointments.date,
           timeSlot: appointments.timeSlot,
-          clientName: appointments.clientName,
-          clientEmail: appointments.clientEmail,
-          clientPhone: appointments.clientPhone,
+          clientId: appointments.clientId,
+          clientName: sql<string>`COALESCE(${clients.name}, ${appointments.clientName})`,
+          clientEmail: sql<string>`CASE WHEN ${clients.id} IS NOT NULL THEN COALESCE(${clients.email}, '') ELSE ${appointments.clientEmail} END`,
+          clientPhone: sql<string | null>`CASE WHEN ${clients.id} IS NOT NULL THEN ${clients.phone} ELSE ${appointments.clientPhone} END`,
+          clientNotes: clients.notes,
           serviceName: services.name,
+          duration: services.duration,
           status: appointments.status,
           barberName: users.displayName,
           staffId: appointments.staffId,
@@ -323,25 +427,20 @@ export const GET: RequestHandler = async ({ url, locals }) => {
         .from(appointments)
         .innerJoin(services, eq(appointments.serviceId, services.id))
         .leftJoin(users, eq(appointments.staffId, users.id))
+        .leftJoin(clients, eq(appointments.clientId, clients.id))
         .where(whereClause)
         .orderBy(desc(appointments.date))
         .limit(limit + 1);
 
-      const formatted = result.map(apt => ({
-        ...apt,
-        date: apt.date instanceof Date
-          ? `${apt.date.getFullYear()}-${String(apt.date.getMonth() + 1).padStart(2, '0')}-${String(apt.date.getDate()).padStart(2, '0')}`
-          : apt.date
-      }));
-
       let hasMore = false;
       let nextCursor: string | null = null;
-      if (formatted.length > limit) {
+      if (result.length > limit) {
         hasMore = true;
-        const lastItem = formatted.pop();
+        const lastItem = result.pop();
         nextCursor = lastItem ? String(lastItem.id) : null;
       }
 
+      const formatted = await attachAddOnDurations(result);
       return json({ appointments: formatted, hasMore, nextCursor });
     }
 

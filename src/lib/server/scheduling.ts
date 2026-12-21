@@ -6,6 +6,7 @@ import {
   blockedTimes,
   openingHours,
   services,
+  shopClosures,
   staffSchedules,
   staffTimeOff,
   users
@@ -41,6 +42,10 @@ export function formatDateKey(value: Date | string): string {
   return `${value.getFullYear()}-${String(value.getMonth() + 1).padStart(2, '0')}-${String(value.getDate()).padStart(2, '0')}`;
 }
 
+export function formatTimeKey(value: string | null | undefined): string | null {
+  return value ? value.slice(0, 5) : null;
+}
+
 export function parseDateKey(value: string): Date {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) {
     throw new SchedulingError('Ongeldige datum');
@@ -62,6 +67,27 @@ export function validateDateRange(startDate: string, endDate: string): void {
   }
 }
 
+export function validateTimeOffRange(
+  startDate: string,
+  endDate: string,
+  startTime?: string | null,
+  endTime?: string | null
+): void {
+  validateDateRange(startDate, endDate);
+  const hasStart = Boolean(startTime);
+  const hasEnd = Boolean(endTime);
+  if (!hasStart && !hasEnd) return;
+  if (!hasStart || !hasEnd) {
+    throw new SchedulingError('Vul zowel een begin- als eindtijd in');
+  }
+  if (startDate !== endDate) {
+    throw new SchedulingError('Vrije uren kunnen alleen voor één dag worden aangevraagd');
+  }
+  if (timeToMinutes(startTime!) >= timeToMinutes(endTime!)) {
+    throw new SchedulingError('De eindtijd moet na de begintijd liggen');
+  }
+}
+
 export function timeToMinutes(value: string): number {
 	const match = /^([01]\d|2[0-3]):([0-5]\d)(?::[0-5]\d)?$/.exec(value);
   if (!match) throw new SchedulingError('Ongeldig tijdstip');
@@ -80,32 +106,88 @@ function isWithinBookingWindow(date: Date): boolean {
   return date >= today && date <= maxDate;
 }
 
-export async function isStaffUnavailable(
+function resolveAbsenceWindows(rows: Array<{ startTime: string | null; endTime: string | null }>): {
+  fullDay: boolean;
+  intervals: Array<{ start: number; end: number }>;
+} {
+  if (rows.length === 0) return { fullDay: false, intervals: [] };
+  if (rows.some((row) => !row.startTime || !row.endTime)) {
+    return { fullDay: true, intervals: [] };
+  }
+  return {
+    fullDay: false,
+    intervals: rows.map((row) => ({
+      start: timeToMinutes(row.startTime!),
+      end: timeToMinutes(row.endTime!)
+    }))
+  };
+}
+
+export async function getStaffTimeOffWindows(
   staffId: number,
   date: string,
   database: Database = db
-): Promise<boolean> {
+): Promise<{ fullDay: boolean; intervals: Array<{ start: number; end: number }> }> {
   const rows = await database
-    .select({ id: staffTimeOff.id })
+    .select({
+      id: staffTimeOff.id,
+      startTime: staffTimeOff.startTime,
+      endTime: staffTimeOff.endTime
+    })
     .from(staffTimeOff)
     .where(and(
       eq(staffTimeOff.staffId, staffId),
       eq(staffTimeOff.status, 'approved'),
       sql`${staffTimeOff.startDate} <= ${date}`,
       sql`${staffTimeOff.endDate} >= ${date}`
-    ))
-    .limit(1);
+    ));
 
-  return rows.length > 0;
+  return resolveAbsenceWindows(rows);
 }
 
-export async function findTimeOffConflicts(
+export async function getShopClosureWindows(
+  date: string,
+  database: Database = db
+): Promise<{ fullDay: boolean; intervals: Array<{ start: number; end: number }> }> {
+  const rows = await database
+    .select({
+      id: shopClosures.id,
+      startTime: shopClosures.startTime,
+      endTime: shopClosures.endTime
+    })
+    .from(shopClosures)
+    .where(and(
+      sql`${shopClosures.startDate} <= ${date}`,
+      sql`${shopClosures.endDate} >= ${date}`
+    ));
+
+  return resolveAbsenceWindows(rows);
+}
+
+export async function isStaffUnavailable(
   staffId: number,
+  date: string,
+  database: Database = db
+): Promise<boolean> {
+  const { fullDay } = await getStaffTimeOffWindows(staffId, date, database);
+  return fullDay;
+}
+
+async function findScheduleConflicts(
+  staffId: number | null,
   startDate: string,
   endDate: string,
+  timeRange?: { startTime?: string | null; endTime?: string | null },
   database: Database = db
 ): Promise<TimeOffConflict[]> {
-  validateDateRange(startDate, endDate);
+  validateTimeOffRange(startDate, endDate, timeRange?.startTime, timeRange?.endTime);
+
+  const conditions: any[] = [
+    ne(appointments.status, 'cancelled'),
+    sql`${appointments.date} >= ${startDate}`,
+    sql`${appointments.date} <= ${endDate}`
+  ];
+  if (staffId !== null) conditions.push(eq(appointments.staffId, staffId));
 
   const rows = await database
     .select({
@@ -114,19 +196,61 @@ export async function findTimeOffConflicts(
       timeSlot: appointments.timeSlot,
       clientName: appointments.clientName,
       serviceName: services.name,
+      serviceDuration: services.duration,
       status: appointments.status
     })
     .from(appointments)
     .innerJoin(services, eq(appointments.serviceId, services.id))
-    .where(and(
-      eq(appointments.staffId, staffId),
-      ne(appointments.status, 'cancelled'),
-      sql`${appointments.date} >= ${startDate}`,
-      sql`${appointments.date} <= ${endDate}`
-    ))
+    .where(and(...conditions))
     .orderBy(appointments.date, appointments.timeSlot);
 
-  return rows.map((row: any) => ({ ...row, date: formatDateKey(row.date) }));
+  let filtered = rows;
+  if (timeRange?.startTime && timeRange?.endTime && rows.length > 0) {
+    const offStart = timeToMinutes(timeRange.startTime);
+    const offEnd = timeToMinutes(timeRange.endTime);
+    const addOnRows = await database
+      .select({
+        appointmentId: appointmentAddOns.appointmentId,
+        duration: appointmentAddOns.duration
+      })
+      .from(appointmentAddOns)
+      .where(inArray(appointmentAddOns.appointmentId, rows.map((row: any) => row.id)));
+
+    const addOnDurations = new Map<number, number>();
+    for (const addOn of addOnRows) {
+      addOnDurations.set(addOn.appointmentId, (addOnDurations.get(addOn.appointmentId) ?? 0) + addOn.duration);
+    }
+
+    filtered = rows.filter((row: any) => {
+      const apptStart = timeToMinutes(row.timeSlot);
+      const totalDuration = (row.serviceDuration ?? 30) + (addOnDurations.get(row.id) ?? 0);
+      return hasOverlap(apptStart, apptStart + totalDuration, offStart, offEnd);
+    });
+  }
+
+  return filtered.map(({ serviceDuration: _serviceDuration, ...row }: any) => ({
+    ...row,
+    date: formatDateKey(row.date)
+  }));
+}
+
+export async function findTimeOffConflicts(
+  staffId: number,
+  startDate: string,
+  endDate: string,
+  timeRange?: { startTime?: string | null; endTime?: string | null },
+  database: Database = db
+): Promise<TimeOffConflict[]> {
+  return findScheduleConflicts(staffId, startDate, endDate, timeRange, database);
+}
+
+export async function findShopClosureConflicts(
+  startDate: string,
+  endDate: string,
+  timeRange?: { startTime?: string | null; endTime?: string | null },
+  database: Database = db
+): Promise<TimeOffConflict[]> {
+  return findScheduleConflicts(null, startDate, endDate, timeRange, database);
 }
 
 async function validateStaffSlot(
@@ -145,8 +269,12 @@ async function validateStaffSlot(
     .limit(1).for('update');
   if (!barber[0]) throw new SchedulingError('Deze medewerker is niet beschikbaar voor boekingen', 400, 'INVALID_STAFF');
 
-  if (await isStaffUnavailable(staffId, date, database)) {
+  const timeOff = await getStaffTimeOffWindows(staffId, date, database);
+  if (timeOff.fullDay) {
     throw new SchedulingError('Deze medewerker is afwezig op deze datum', 409, 'STAFF_TIME_OFF');
+  }
+  if (timeOff.intervals.some((window) => hasOverlap(startMinutes, endMinutes, window.start, window.end))) {
+    throw new SchedulingError('Deze medewerker is afwezig op dit tijdstip', 409, 'STAFF_TIME_OFF');
   }
 
   const schedule = await database
@@ -265,6 +393,14 @@ export async function validateAppointmentConfiguration(
   if (!hours[0]) throw new SchedulingError('De zaak is gesloten op deze dag', 409, 'CLOSED');
   if (startMinutes < timeToMinutes(hours[0].openTime) || endMinutes > timeToMinutes(hours[0].closeTime)) {
     throw new SchedulingError('Dit moment valt buiten de openingstijden', 409, 'OUTSIDE_OPENING_HOURS');
+  }
+
+  const shopClosure = await getShopClosureWindows(input.date, database);
+  if (shopClosure.fullDay) {
+    throw new SchedulingError('De zaak is gesloten op deze dag', 409, 'SHOP_CLOSED');
+  }
+  if (shopClosure.intervals.some((window) => hasOverlap(startMinutes, endMinutes, window.start, window.end))) {
+    throw new SchedulingError('De zaak is gesloten op dit tijdstip', 409, 'SHOP_CLOSED');
   }
 
   const blocked = await database

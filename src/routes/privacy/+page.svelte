@@ -1,19 +1,30 @@
 <script lang="ts">
+  import { buildBreadcrumbSchema, safeJsonLd } from '$lib/seo';
+
   const updatedAt = '8 september 2026';
+  const pageTitle = 'Privacyverklaring | Cyrus Barbershop Leiden';
+  const pageDescription =
+    'Privacyverklaring van Cyrus Barbershop in Leiden: welke gegevens wij verwerken, waarom, hoe lang wij ze bewaren en welke rechten je hebt.';
+  const breadcrumbSchema = buildBreadcrumbSchema([
+    { name: 'Home', path: '/' },
+    { name: 'Privacyverklaring', path: '/privacy' }
+  ]);
 </script>
 
 <svelte:head>
-  <title>Privacyverklaring - Cyrus Barbershop</title>
-  <meta
-    name="description"
-    content="Privacyverklaring van Cyrus Barbershop: welke gegevens wij verwerken, waarom, hoe lang wij ze bewaren en welke rechten je hebt."
-  />
+  <title>{pageTitle}</title>
+  <meta name="description" content={pageDescription} />
+  <meta property="og:title" content={pageTitle} />
+  <meta property="og:description" content={pageDescription} />
+  <meta name="twitter:title" content={pageTitle} />
+  <meta name="twitter:description" content={pageDescription} />
+  {@html `<script type="application/ld+json">${safeJsonLd(breadcrumbSchema)}</script>`}
 </svelte:head>
 
 <section class="pt-32 pb-20 bg-surface min-h-screen">
   <div class="max-w-[900px] mx-auto px-6 md:px-8">
     <p class="font-body text-label text-gold-500 mb-4">Laatst bijgewerkt: {updatedAt}</p>
-    <h1 class="font-display text-heading text-bone mb-6">Privacyverklaring</h1>
+    <h1 class="font-display text-heading text-bone mb-6 break-words">Privacyverklaring</h1>
     <p class="font-body text-body text-bone-muted leading-relaxed mb-10">
       Cyrus Barbershop gaat zorgvuldig om met persoonsgegevens. In deze privacyverklaring leggen wij uit welke gegevens wij verwerken via onze website, het online boeken en het contactformulier.
     </p>

@@ -18,6 +18,7 @@
   const navItems = [
     { href: '/admin', label: 'Dashboard' },
     { href: '/admin/appointments', label: 'Afspraken' },
+    { href: '/admin/clients', label: 'Klanten' },
     { href: '/admin/time-off', label: 'Afwezigheid' },
     { href: '/admin/services', label: 'Behandelingen' },
     { href: '/admin/users', label: 'Gebruikers' },

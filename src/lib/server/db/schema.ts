@@ -1,4 +1,4 @@
-import { mysqlTable, int, varchar, text, date, time, boolean, timestamp, decimal, mysqlEnum } from 'drizzle-orm/mysql-core';
+import { mysqlTable, int, varchar, text, date, time, boolean, timestamp, decimal, mysqlEnum, index } from 'drizzle-orm/mysql-core';
 
 export const services = mysqlTable('services', {
   id: int('id').primaryKey().autoincrement(),
@@ -14,10 +14,25 @@ export const services = mysqlTable('services', {
   createdAt: timestamp('created_at').notNull().defaultNow()
 });
 
+export const clients = mysqlTable('clients', {
+  id: int('id').primaryKey().autoincrement(),
+  name: varchar('name', { length: 100 }).notNull(),
+  email: varchar('email', { length: 255 }).unique(),
+  phone: varchar('phone', { length: 30 }),
+  normalizedPhone: varchar('normalized_phone', { length: 20 }).unique(),
+  notes: text('notes'),
+  createdAt: timestamp('created_at').notNull().defaultNow(),
+  updatedAt: timestamp('updated_at').notNull().defaultNow().onUpdateNow()
+}, (table) => [
+  index('clients_name_idx').on(table.name)
+]);
+
 export const appointments = mysqlTable('appointments', {
   id: int('id').primaryKey().autoincrement(),
   serviceId: int('service_id').notNull(),
   staffId: int('staff_id').references(() => users.id),
+  clientId: int('client_id').references(() => clients.id, { onDelete: 'set null' }),
+  recurringSeriesId: int('recurring_series_id').references((): any => recurringSeries.id, { onDelete: 'set null' }),
   date: date('date').notNull(),
   timeSlot: varchar('time_slot', { length: 8 }).notNull(),
   clientName: varchar('client_name', { length: 100 }).notNull(),
@@ -26,7 +41,9 @@ export const appointments = mysqlTable('appointments', {
   notes: text('notes'),
   status: mysqlEnum('status', ['confirmed', 'completed', 'cancelled', 'no_show']).notNull().default('confirmed'),
   createdAt: timestamp('created_at').notNull().defaultNow()
-});
+}, (table) => [
+  index('appointments_client_id_idx').on(table.clientId)
+]);
 
 export const openingHours = mysqlTable('opening_hours', {
   id: int('id').primaryKey().autoincrement(),
@@ -101,4 +118,31 @@ export const appointmentAddOns = mysqlTable('appointment_add_ons', {
   serviceId: int('service_id').notNull().references(() => services.id),
   price: decimal('price', { precision: 10, scale: 2 }).notNull(),
   duration: int('duration').notNull()
+});
+
+export const shopClosures = mysqlTable('shop_closures', {
+  id: int('id').primaryKey().autoincrement(),
+  startDate: date('start_date').notNull(),
+  endDate: date('end_date').notNull(),
+  startTime: time('start_time'),
+  endTime: time('end_time'),
+  reason: varchar('reason', { length: 255 }),
+  showReason: boolean('show_reason').notNull().default(false),
+  createdBy: int('created_by').references(() => users.id, { onDelete: 'set null' }),
+  createdAt: timestamp('created_at').notNull().defaultNow()
+});
+
+export const recurringSeries = mysqlTable('recurring_series', {
+  id: int('id').primaryKey().autoincrement(),
+  clientId: int('client_id').notNull().references(() => clients.id, { onDelete: 'cascade' }),
+  serviceId: int('service_id').notNull().references(() => services.id),
+  staffId: int('staff_id').notNull().references(() => users.id),
+  frequency: mysqlEnum('frequency', ['weekly', 'biweekly', 'every_4_weeks', 'monthly']).notNull(),
+  timeSlot: varchar('time_slot', { length: 8 }).notNull(),
+  startDate: date('start_date').notNull(),
+  occurrences: int('occurrences').notNull(),
+  notes: text('notes'),
+  isActive: boolean('is_active').notNull().default(true),
+  createdBy: int('created_by').references(() => users.id, { onDelete: 'set null' }),
+  createdAt: timestamp('created_at').notNull().defaultNow()
 });

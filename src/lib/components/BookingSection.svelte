@@ -26,7 +26,6 @@
   interface Barber {
     id: number;
     displayName: string;
-    email: string;
     imageUrl?: string | null;
   }
 
@@ -37,7 +36,7 @@
     { id: 1, name: 'Haarknippen', price: '35', duration: 45, description: 'Een vakkundige snit op maat. Schaarwerk, tondeuse en styling. Inclusief wassen en föhnen.', isSignature: false, category: 'hair' },
     { id: 2, name: 'Fade', price: '45', duration: 60, description: 'Vloeiende overgang van huid naar haar. Verschillende fademogelijkheden met scheermesafwerking.', isSignature: false, category: 'hair' },
     { id: 3, name: 'De Klassieke', price: '45', duration: 50, description: 'Gerespecteerd klassiek werk. Hals netjes afgewerkt met warme handdoek. De standaard.', isSignature: false, category: 'hair' },
-    { id: 4, name: 'Baardtrim &amp; Vorm', price: '25', duration: 30, description: 'Vakkundig trimmen en vormen naar je gezichtsstructuur. Afgewerkt met premium baardolie.', isSignature: false, category: 'beard' },
+    { id: 4, name: 'Baardtrim & Vorm', price: '25', duration: 30, description: 'Vakkundig trimmen en vormen naar je gezichtsstructuur. Afgewerkt met premium baardolie.', isSignature: false, category: 'beard' },
     { id: 5, name: 'Warme Scheerbeurt', price: '40', duration: 45, description: 'Klassieke scheerervaring. Stoom, zeep en scheermeswerk met de nodige finesse.', isSignature: false, category: 'beard' },
     { id: 6, name: 'The Works', price: '75', duration: 90, description: 'Het volledige Cyrus-programma. Premium haarknippen of fade, baardwerk en gezichtsmassage', isSignature: true, category: 'signature' }
   ];
@@ -382,13 +381,13 @@
   }
 </script>
 
-<section id="booking" class="py-section bg-surface-low">
+<section id="booking" class="pt-28 pb-20 md:py-section bg-surface-low">
   <div class="max-w-[1200px] mx-auto px-6 md:px-8">
     <header class="mb-12 md:mb-16">
-      <span use:reveal class="font-body text-label text-gold-500 block mb-4">MAAK JE AFSPRAAK</span>
-      <h1 use:reveal={{ delay: 1 }} class="font-display text-heading text-gold-300 mb-4">Tijd voor een nieuwe look</h1>
-      <p use:reveal={{ delay: 2 }} class="font-body text-body-lg text-bone-warm max-w-xl" style="font-size: 1.125rem; line-height: 1.7; letter-spacing: 0.01em;">
-        Stap voor stap naar je volgende Cyrus-ervaring. Kies je behandeling, selecteer datum en moment, en we zien je snel.
+      <span class="font-body text-label text-gold-500 block mb-4">MAAK JE AFSPRAAK IN LEIDEN</span>
+      <h1 class="font-display text-heading text-gold-300 mb-4">Tijd voor een nieuwe look</h1>
+      <p class="font-body text-body-lg text-bone-warm max-w-xl" style="font-size: 1.125rem; line-height: 1.7; letter-spacing: 0.01em;">
+        Stap voor stap naar je volgende Cyrus-ervaring. Kies je behandeling, selecteer datum en moment, en we zien je snel aan de Kennedylaan 9e.
       </p>
     </header>
 
@@ -397,7 +396,7 @@
         <div class="inline-flex items-center justify-center w-16 h-16 rounded-full bg-gold-500/10 mb-6">
           <span class="text-3xl" aria-hidden="true">✂</span>
         </div>
-        <h3 class="font-display text-subheading text-bone mb-4">Online boeken is momenteel gesloten</h3>
+        <h2 class="font-display text-subheading text-bone mb-4">Online boeken is momenteel gesloten</h2>
         <p class="font-body text-body text-bone-warm max-w-lg mx-auto mb-8">
           We zijn druk bezig met de laatste voorbereidingen. Bel of app ons gerust om direct een afspraak te maken.
         </p>
@@ -411,7 +410,7 @@
         </a>
       </div>
     {:else}
-    <div bind:this={bookingFlowRef}>
+    <div bind:this={bookingFlowRef} class="scroll-mt-24">
     <StepIndicators currentStep={currentStep} totalSteps={4} />
 
     <div class="grid lg:grid-cols-12 gap-12 lg:gap-16">
@@ -419,16 +418,16 @@
         <!-- Step 1: Service Selection -->
         {#if currentStep === 1}
           <div class="booking-step" style="animation: fadeStep 0.5s ease-out">
-            <h3 use:reveal class="font-display text-subheading text-bone uppercase tracking-tight mb-8">Kies Behandeling</h3>
+            <h2 use:reveal class="font-display text-subheading text-bone uppercase tracking-tight mb-8">Kies Behandeling</h2>
             <div class="space-y-12">
               <!-- Hair Services -->
               {#if hairServices.length > 0}
                 <div>
-                  <h4 use:reveal class="font-body text-label text-bone-muted uppercase tracking-[0.2em] mb-6 flex items-center gap-3">
+                  <h3 use:reveal class="font-body text-label text-bone-muted uppercase tracking-[0.2em] mb-6 flex items-center gap-3">
                     <span class="h-px bg-bone-muted/20 flex-grow"></span>
                     <span>Haarwerk</span>
                     <span class="h-px bg-bone-muted/20 flex-grow"></span>
-                  </h4>
+                  </h3>
                   <div class="space-y-2">
                     {#each hairServices as svc, i}
                       <ServiceItem
@@ -438,6 +437,7 @@
                         description={svc.description || undefined}
                         selected={selectedService === svc.name}
                         signature={svc.isSignature}
+                        headingTag="h4"
                         revealOpts={{ delay: i + 1 }}
                         onclick={() => selectService(svc.id, svc.name, Number(svc.price), svc.duration)}
                       />
@@ -449,11 +449,11 @@
               <!-- Beard Services -->
               {#if beardServices.length > 0}
                 <div>
-                  <h4 use:reveal class="font-body text-label text-bone-muted uppercase tracking-[0.2em] mb-6 flex items-center gap-3">
+                  <h3 use:reveal class="font-body text-label text-bone-muted uppercase tracking-[0.2em] mb-6 flex items-center gap-3">
                     <span class="h-px bg-bone-muted/20 flex-grow"></span>
                     <span>Baardverzorging</span>
                     <span class="h-px bg-bone-muted/20 flex-grow"></span>
-                  </h4>
+                  </h3>
                   <div class="space-y-2">
                     {#each beardServices as svc, i}
                       <ServiceItem
@@ -463,6 +463,7 @@
                         description={svc.description || undefined}
                         selected={selectedService === svc.name}
                         signature={svc.isSignature}
+                        headingTag="h4"
                         revealOpts={{ delay: i + 1 }}
                         onclick={() => selectService(svc.id, svc.name, Number(svc.price), svc.duration)}
                       />
@@ -473,9 +474,9 @@
 
               <!-- Signature Services -->
               {#each signatureServices as svc}
-                <div use:reveal class="bg-surface-base p-6 md:p-8 relative overflow-hidden border border-gold-500/20">
+                <div use:reveal class="bg-surface-base p-4 sm:p-6 md:p-8 relative overflow-hidden border border-gold-500/20">
                   <Scissors class="absolute -top-8 -right-8 text-[6rem] text-gold-500/5" style="font-display: leading-none; user-select: none;" />
-                  <span class="font-body text-label text-gold-500 block mb-4 tracking-[0.2em]">COMPLEET PAKKET</span>
+                  <h3 class="font-body text-label text-gold-500 block mb-4 tracking-[0.2em]">COMPLEET PAKKET</h3>
                   <ServiceItem
                     name={svc.name}
                     price={Number(svc.price)}
@@ -483,6 +484,7 @@
                     description={svc.description || undefined}
                     selected={selectedService === svc.name}
                     signature={true}
+                    headingTag="h4"
                     revealOpts={{ delay: 1 }}
                     onclick={() => selectService(svc.id, svc.name, Number(svc.price))}
                   />
@@ -492,11 +494,11 @@
               <!-- Extra / Add-on Services -->
               {#if extraServices.length > 0}
                 <div>
-                  <h4 use:reveal class="font-body text-label text-bone-muted uppercase tracking-[0.2em] mb-6 flex items-center gap-3">
+                  <h3 use:reveal class="font-body text-label text-bone-muted uppercase tracking-[0.2em] mb-6 flex items-center gap-3">
                     <span class="h-px bg-bone-muted/20 flex-grow"></span>
                     <span>Voeg Extra's Toe</span>
                     <span class="h-px bg-bone-muted/20 flex-grow"></span>
-                  </h4>
+                  </h3>
                   <p class="font-body text-xs text-bone-muted/80 mb-4 -mt-2 max-w-xl">
                     Optioneel. Meerdere extras tegelijk mogelijk. Wordt opgeteld bij je behandeling.
                   </p>
@@ -523,7 +525,7 @@
         <!-- Step 2: Barber Selection -->
         {#if currentStep === 2}
           <div class="booking-step" style="animation: fadeStep 0.5s ease-out">
-            <h3 use:reveal class="font-display text-subheading text-bone uppercase tracking-tight mb-8">Kies je Barber</h3>
+            <h2 use:reveal class="font-display text-subheading text-bone uppercase tracking-tight mb-8">Kies je Barber</h2>
             {#if loadingBarbers}
               <p class="text-bone-muted font-body text-body">Barbers laden...</p>
             {:else}
@@ -539,7 +541,7 @@
         <!-- Step 3: Date & Time -->
         {#if currentStep === 3}
           <div class="booking-step" style="animation: fadeStep 0.5s ease-out">
-            <h3 class="font-display text-subheading text-bone uppercase tracking-tight mb-8">Selecteer Datum &amp; Moment</h3>
+            <h2 class="font-display text-subheading text-bone uppercase tracking-tight mb-8">Selecteer Datum &amp; Moment</h2>
             <div class="grid md:grid-cols-2 gap-8">
               <Calendar {calMonth} {calYear} {selectedDate} selectDay={selectCalendarDay} {changeMonth} selectedStaffId={selectedStaffId} />
               {#if loadingSlots}
@@ -556,7 +558,7 @@
         <!-- Step 4: Contact Info -->
         {#if currentStep === 4}
           <div class="booking-step" style="animation: fadeStep 0.5s ease-out">
-            <h3 class="font-display text-subheading text-bone uppercase tracking-tight mb-8">Contact Gegevens</h3>
+            <h2 class="font-display text-subheading text-bone uppercase tracking-tight mb-8">Contact Gegevens</h2>
             {#if formError}
               <div class="bg-red-500/10 border border-red-500/30 text-red-400 px-4 py-3 mb-6 text-sm font-body rounded">
                 {formError}
@@ -572,12 +574,12 @@
         {/if}
 
         <!-- Navigation Buttons -->
-        <div class="flex justify-between mt-12">
+        <div class="flex items-center justify-between gap-3 mt-10 sm:mt-12">
           {#if currentStep > 1}
-            <button class="btn-outline" onclick={prevStep}>Terug</button>
+            <button type="button" class="btn-outline flex-1 sm:flex-none" onclick={prevStep}>Terug</button>
           {/if}
           {#if currentStep < 4}
-            <button class="btn-primary ml-auto" onclick={nextStep}>Doorgaan</button>
+            <button type="button" class="btn-primary flex-1 sm:flex-none ml-auto" onclick={nextStep}>Doorgaan</button>
           {/if}
         </div>
       </div>

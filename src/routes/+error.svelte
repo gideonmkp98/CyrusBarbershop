@@ -4,6 +4,7 @@
 
 <svelte:head>
   <title>{page.status} — Cyrus Barbershop</title>
+  <meta name="robots" content="noindex, nofollow" />
 </svelte:head>
 
 <div class="min-h-[80vh] flex items-center justify-center px-6">
@@ -17,6 +18,6 @@
         ? 'De pagina die je zoekt bestaat niet of is verplaatst.'
         : page.error?.message || 'Er is een onverwachte fout opgetreden.'}
     </p>
-    <a href="/" class="btn-primary">Terug naar Start</a>
+    <a href="/" class="btn-primary inline-block">Terug naar Start</a>
   </div>
 </div>

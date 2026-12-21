@@ -1,5 +1,28 @@
 <script lang="ts">
   import { reveal } from '$lib/actions/reveal';
+
+  const galleryItems = [
+    {
+      name: 'barberchair2',
+      alt: 'Klassieke barbiersstoel bij Cyrus Barbershop in Leiden',
+      offsetClass: ''
+    },
+    {
+      name: 'storefromdesk',
+      alt: 'Werkplek en balie van Cyrus Barbershop Leiden',
+      offsetClass: 'mt-6 md:mt-10'
+    },
+    {
+      name: 'barberchair1',
+      alt: 'Sfeervol interieur van onze barbershop aan de Kennedylaan',
+      offsetClass: ''
+    },
+    {
+      name: 'storefrombehind',
+      alt: 'Overzicht van de barbershop bij Cyrus Barbershop in Leiden',
+      offsetClass: 'mt-6 md:mt-10'
+    }
+  ];
 </script>
 
 <section id="gallery" class="py-section bg-surface-low overflow-hidden">
@@ -11,18 +34,26 @@
     </div>
 
     <div class="grid grid-cols-2 md:grid-cols-4 gap-3 md:gap-4">
-      <div use:reveal class="gallery-item relative aspect-[3/4]">
-        <img src="/images/barberchair2.jpeg" alt="Vintage barber chair" class="w-full h-full object-cover" loading="lazy" width="300" height="400" />
-      </div>
-      <div use:reveal={{ delay: 1 }} class="gallery-item relative aspect-[3/4] mt-6 md:mt-10">
-        <img src="/images/storefromdesk.jpeg" alt="Barbershop workspace" class="w-full h-full object-cover" loading="lazy" width="300" height="400" />
-      </div>
-      <div use:reveal={{ delay: 2 }} class="gallery-item relative aspect-[3/4]">
-        <img src="/images/barberchair1.jpeg" alt="Classic barber interior" class="w-full h-full object-cover" loading="lazy" width="300" height="400" />
-      </div>
-      <div use:reveal={{ delay: 3 }} class="gallery-item relative aspect-[3/4] mt-6 md:mt-10">
-        <img src="/images/storefrombehind.jpeg" alt="Barbershop from behind" class="w-full h-full object-cover" loading="lazy" width="300" height="400" />
-      </div>
+      {#each galleryItems as item, i}
+        <div use:reveal={{ delay: i }} class="gallery-item relative aspect-[3/4] {item.offsetClass}">
+          <picture>
+            <source
+              type="image/webp"
+              srcset="/images/{item.name}-800.webp 800w, /images/{item.name}-1600.webp 1600w"
+              sizes="(max-width: 768px) 50vw, 25vw"
+            />
+            <img
+              src="/images/{item.name}.jpeg"
+              alt={item.alt}
+              class="w-full h-full object-cover"
+              loading="lazy"
+              decoding="async"
+              width="1600"
+              height="1200"
+            />
+          </picture>
+        </div>
+      {/each}
     </div>
   </div>
 </section>

@@ -46,7 +46,7 @@ async function seed() {
     { name: 'De Klassieke', slug: 'de-klassieke', description: 'Gerespecteerd klassiek werk. Hals netjes afgewerkt met warme handdoek. De standaard.', price: '45.00', duration: 50, category: 'hair', isSignature: false, displayOrder: 3 },
     { name: 'Baardtrim & Vorm', slug: 'baardtrim-vorm', description: 'Vakkundig trimmen en vormen naar je gezichtsstructuur. Afgewerkt met premium baardolie.', price: '25.00', duration: 30, category: 'beard', isSignature: false, displayOrder: 4 },
     { name: 'Warme Scheerbeurt', slug: 'warme-scheerbeurt', description: 'Klassieke scheerervaring. Stoom, zeep en scheermeswerk met de nodige finesse.', price: '40.00', duration: 45, category: 'beard', isSignature: false, displayOrder: 5 },
-    { name: 'Baard Design', slug: 'baard-design', description: 'Fijne vorming en linenwerk. Voor wie waarde hecht aan perfecte details en vakwerk.', price: '30.00', duration: 35, category: 'beard', isSignature: false, displayOrder: 6 },
+    { name: 'Baard Design', slug: 'baard-design', description: 'Fijne vorming en lijnenwerk. Voor wie waarde hecht aan perfecte details en vakwerk.', price: '30.00', duration: 35, category: 'beard', isSignature: false, displayOrder: 6 },
     { name: 'The Works', slug: 'the-works', description: 'Het volledige Cyrus-programma. Premium haarknippen of fade, baardwerk en gezichtsmassage.', price: '75.00', duration: 90, category: 'signature', isSignature: true, displayOrder: 7 }
   ]);
 

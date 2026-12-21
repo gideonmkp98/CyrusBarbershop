@@ -31,6 +31,12 @@ export interface BookingConfirmationData {
   appointmentId?: number | string | null;
   /** Optional list of selected add-on services (rendered under the main service). */
   addOns?: { name: string; price: string | number }[];
+  /** Optional recurring series metadata when confirming a series of appointments. */
+  recurring?: {
+    frequencyLabel: string;
+    dates: string[];
+    skippedCount?: number;
+  };
 }
 
 interface EmailContent {
@@ -119,7 +125,60 @@ export function bookingConfirmationTemplate(data: BookingConfirmationData): Emai
     ? `<p style="margin:0 0 16px;">${socialLinks.join('')}</p>`
     : '';
 
-  const subject = `Je afspraak bij ${BUSINESS_NAME} is bevestigd`;
+  const isRecurring = Boolean(data.recurring && data.recurring.dates.length > 0);
+  const recurringDates = isRecurring ? data.recurring!.dates : [];
+  const recurringHtmlList = isRecurring
+    ? recurringDates
+        .map(
+          (d, idx) =>
+            `<tr><td style="padding:4px 0;font-size:14px;color:#e2e2e2;line-height:1.5;">${idx + 1}. ${escapeHtml(formatDutchDate(d))} · ${timeTextHtml}</td></tr>`
+        )
+        .join('')
+    : '';
+  const recurringDatesRowHtml = isRecurring
+    ? `
+    <tr>
+      <td style="padding:14px 0;border-bottom:1px solid rgba(255,255,255,0.06);">
+        <table role="presentation" cellspacing="0" cellpadding="0" border="0" width="100%">
+          <tr>
+            <td style="width:32px;vertical-align:top;">
+              <span style="display:inline-block;width:20px;height:20px;line-height:0;" aria-hidden="true">${ICONS.calendar}</span>
+            </td>
+            <td style="vertical-align:top;">
+              <span style="display:block;font-size:11px;letter-spacing:0.15em;color:#99907c;text-transform:uppercase;font-weight:600;margin-bottom:4px;">Ingeplande datums</span>
+              <table role="presentation" cellspacing="0" cellpadding="0" border="0" width="100%">${recurringHtmlList}</table>
+            </td>
+          </tr>
+        </table>
+      </td>
+    </tr>`
+    : detailRow(ICONS.calendar, 'Datum', dateTextHtml);
+
+  const recurringFrequencyRowHtml = isRecurring
+    ? detailRow(
+        ICONS.calendar,
+        'Herhaling',
+        `${data.recurring!.frequencyLabel} (${recurringDates.length} ${recurringDates.length === 1 ? 'afspraak' : 'afspraken'})`
+      )
+    : '';
+
+  const recurringDatesText = isRecurring
+    ? `- Herhaling: ${data.recurring!.frequencyLabel} (${recurringDates.length} ${recurringDates.length === 1 ? 'afspraak' : 'afspraken'})\n- Ingeplande datums:\n${recurringDates
+        .map((d, idx) => `  ${idx + 1}. ${formatDutchDate(d)} · ${timeTextText}`)
+        .join('\n')}`
+    : `- Datum: ${dateTextText}`;
+
+  const subject = isRecurring
+    ? `Je vaste afsprakenreeks bij ${BUSINESS_NAME} is bevestigd`
+    : `Je afspraak bij ${BUSINESS_NAME} is bevestigd`;
+
+  const headingTitle = isRecurring ? 'Je vaste reeks is bevestigd' : 'Je afspraak is bevestigd';
+  const introTextHtml = isRecurring
+    ? `Bedankt voor je vaste reeks bij <strong style="color:#e2e2e2;">${escapeHtml(BUSINESS_NAME)}</strong> (${recurringDates.length} ${recurringDates.length === 1 ? 'afspraak' : 'afspraken'}). We kijken ernaar uit je binnenkort te verwelkomen in onze shop in Leiden.`
+    : `Bedankt voor je afspraak bij <strong style="color:#e2e2e2;">${escapeHtml(BUSINESS_NAME)}</strong>. We kijken ernaar uit je binnenkort te verwelkomen in onze shop in Leiden.`;
+  const introTextPlain = isRecurring
+    ? `Bedankt voor je vaste reeks bij ${BUSINESS_NAME} (${recurringDates.length} ${recurringDates.length === 1 ? 'afspraak' : 'afspraken'}). We kijken ernaar uit je binnenkort te verwelkomen in onze shop in Leiden.`
+    : `Bedankt voor je afspraak bij ${BUSINESS_NAME}. We kijken ernaar uit je binnenkort te verwelkomen in onze shop in Leiden.`;
 
   const html = `<!DOCTYPE html>
 <html lang="nl">
@@ -149,7 +208,7 @@ export function bookingConfirmationTemplate(data: BookingConfirmationData): Emai
           <tr>
             <td class="padding" style="padding:48px 40px 36px;text-align:center;background:linear-gradient(180deg,#1e2020 0%,#1a1c1c 100%);border-bottom:1px solid rgba(212,175,55,0.12);">
               <img src="${logoUrl}" alt="${BUSINESS_NAME} logo" width="64" height="64" style="display:block;margin:0 auto 20px;border-radius:50%;object-fit:contain;">
-              <h1 class="title" style="margin:0;font-family:Georgia,'Times New Roman',serif;font-size:28px;font-weight:600;color:#F2CA50;letter-spacing:-0.01em;line-height:1.2;">Je afspraak is bevestigd</h1>
+              <h1 class="title" style="margin:0;font-family:Georgia,'Times New Roman',serif;font-size:28px;font-weight:600;color:#F2CA50;letter-spacing:-0.01em;line-height:1.2;">${escapeHtml(headingTitle)}</h1>
             </td>
           </tr>
 
@@ -157,7 +216,7 @@ export function bookingConfirmationTemplate(data: BookingConfirmationData): Emai
           <tr>
             <td class="padding" style="padding:40px 40px 32px;">
               <p style="margin:0 0 14px;font-size:17px;line-height:1.6;color:#e2e2e2;">Hallo ${firstNameHtml},</p>
-              <p style="margin:0 0 32px;font-size:16px;line-height:1.7;color:#d0c5af;">Bedankt voor je afspraak bij <strong style="color:#e2e2e2;">${escapeHtml(BUSINESS_NAME)}</strong>. We kijken ernaar uit je binnenkort te verwelkomen in onze shop in Leiden.</p>
+              <p style="margin:0 0 32px;font-size:16px;line-height:1.7;color:#d0c5af;">${introTextHtml}</p>
 
               <!-- Appointment card -->
               <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="background:#1e2020;border:1px solid rgba(212,175,55,0.10);border-radius:12px;margin-bottom:32px;">
@@ -168,7 +227,8 @@ export function bookingConfirmationTemplate(data: BookingConfirmationData): Emai
                       ${detailRow(ICONS.scissors, 'Behandeling', data.serviceName)}
                       ${addOnsSectionHtml}
                       ${detailRow(ICONS.user, 'Barber', data.barberName || 'Geen voorkeur')}
-                      ${detailRow(ICONS.calendar, 'Datum', dateTextHtml)}
+                      ${recurringFrequencyRowHtml}
+                      ${recurringDatesRowHtml}
                       ${detailRow(ICONS.clock, 'Tijd', timeTextHtml)}
                       ${detailRow(ICONS.clock, 'Duur', durationTextHtml)}
                       ${detailRow(ICONS.euro, 'Prijs', priceTextHtml)}
@@ -230,16 +290,16 @@ export function bookingConfirmationTemplate(data: BookingConfirmationData): Emai
 </html>`;
 
   const text = `${BUSINESS_NAME}
-Je afspraak is bevestigd
+${headingTitle}
 
 Hallo ${firstNameText},
 
-Bedankt voor je afspraak bij ${BUSINESS_NAME}. We kijken ernaar uit je binnenkort te verwelkomen in onze shop in Leiden.
+${introTextPlain}
 
 AFSPRAAKDETAILS
 - Behandeling: ${serviceNameText}
 ${addOnsText}- Barber: ${barberNameText}
-- Datum: ${dateTextText}
+${recurringDatesText}
 - Tijd: ${timeTextText}
 - Duur: ${durationTextText}
 - Prijs: ${priceTextText}

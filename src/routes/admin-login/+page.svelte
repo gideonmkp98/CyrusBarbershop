@@ -39,12 +39,16 @@
 
 <svelte:head>
   <title>Aanmelden — Cyrus Beheer</title>
+  <meta name="robots" content="noindex, nofollow" />
 </svelte:head>
 
 <div class="min-h-screen bg-surface flex items-center justify-center px-6">
   <div class="w-full max-w-sm">
     <div class="text-center mb-12">
-      <img src="/images/logo.jpeg" alt="Cyrus" class="w-16 h-16 object-contain rounded-full mx-auto mb-4 border border-gold-500/20 p-1"/>
+      <picture>
+        <source type="image/webp" srcset="/images/logo-192.webp" />
+        <img src="/images/logo.jpeg" alt="Cyrus" width="64" height="64" class="w-16 h-16 object-contain rounded-full mx-auto mb-4 border border-gold-500/20 p-1" />
+      </picture>
       <h1 class="font-display text-subheading text-gold-500">CYRUS BEHEER</h1>
     </div>
 

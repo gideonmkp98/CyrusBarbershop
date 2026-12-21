@@ -43,6 +43,34 @@
       "when": 1791233428678,
       "tag": "0005_user_soft_delete",
       "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "5",
+      "when": 1796220659453,
+      "tag": "0006_regular_ronan",
+      "breakpoints": true
+    },
+    {
+      "idx": 7,
+      "version": "5",
+      "when": 1796221050000,
+      "tag": "0007_add_clients",
+      "breakpoints": true
+    },
+    {
+      "idx": 8,
+      "version": "5",
+      "when": 1796225078976,
+      "tag": "0008_broken_random",
+      "breakpoints": true
+    },
+    {
+      "idx": 9,
+      "version": "5",
+      "when": 1796394782198,
+      "tag": "0009_living_energizer",
+      "breakpoints": true
     }
   ]
 }

@@ -8,7 +8,6 @@ export const GET: RequestHandler = async () => {
     .select({
       id: users.id,
       displayName: users.displayName,
-      email: users.email,
       imageUrl: users.imageUrl
     })
     .from(users)

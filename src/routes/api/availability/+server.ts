@@ -1,7 +1,7 @@
 import { db } from '$lib/server/db/index';
 import { openingHours, appointments, appointmentAddOns, blockedTimes, staffSchedules, users, services } from '$lib/server/db/schema';
 import { eq, and, ne, sql, inArray, isNull } from 'drizzle-orm';
-import { isStaffUnavailable } from '$lib/server/scheduling';
+import { getShopClosureWindows, getStaffTimeOffWindows } from '$lib/server/scheduling';
 import { generateDynamicSlots, timeToMinutes } from '$lib/server/availability-slots';
 import type { RequestHandler } from './$types';
 
@@ -95,6 +95,13 @@ export const GET: RequestHandler = async ({ url, locals }) => {
   const businessOpenMins = timeToMinutes(businessOpenTime);
   const businessCloseMins = timeToMinutes(businessCloseTime);
 
+  const shopClosure = await getShopClosureWindows(dateStr);
+  if (shopClosure.fullDay) {
+    return new Response(JSON.stringify({ date: dateStr, slots: [], closed: true }), {
+      headers: { 'Content-Type': 'application/json' }
+    });
+  }
+
   // Get global blocked times
   const blocked = await db
     .select({ timeSlot: blockedTimes.timeSlot })
@@ -120,7 +127,8 @@ export const GET: RequestHandler = async ({ url, locals }) => {
     const slotAvailability = new Map<string, number[]>();
 
     for (const barberId of barberIds) {
-      if (await isStaffUnavailable(barberId, dateStr)) continue;
+      const timeOff = await getStaffTimeOffWindows(barberId, dateStr);
+      if (timeOff.fullDay) continue;
 
       const staffSchedule = await db
         .select()
@@ -188,7 +196,8 @@ export const GET: RequestHandler = async ({ url, locals }) => {
         globalBlockedTimes,
         serviceDuration,
         isToday,
-        currentTimeMinutes
+        currentTimeMinutes,
+        [...shopClosure.intervals, ...timeOff.intervals]
       );
 
       // Add this barber to available slots
@@ -221,7 +230,8 @@ export const GET: RequestHandler = async ({ url, locals }) => {
 
   // SINGLE BARBER MODE
   if (staffId) {
-    if (await isStaffUnavailable(staffId, dateStr)) {
+    const timeOff = await getStaffTimeOffWindows(staffId, dateStr);
+    if (timeOff.fullDay) {
       return new Response(JSON.stringify({ date: dateStr, slots: [], unavailable: true }), {
         headers: { 'Content-Type': 'application/json' }
       });
@@ -298,7 +308,8 @@ export const GET: RequestHandler = async ({ url, locals }) => {
       globalBlockedTimes,
       serviceDuration,
       isToday,
-      currentTimeMinutes
+      currentTimeMinutes,
+      [...shopClosure.intervals, ...timeOff.intervals]
     );
 
 
@@ -315,7 +326,8 @@ export const GET: RequestHandler = async ({ url, locals }) => {
     globalBlockedTimes,
     serviceDuration,
     isToday,
-    currentTimeMinutes
+    currentTimeMinutes,
+    shopClosure.intervals
   );
 
   return new Response(JSON.stringify({ date: dateStr, slots }), {

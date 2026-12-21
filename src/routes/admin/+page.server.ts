@@ -1,7 +1,8 @@
 import { db } from '$lib/server/db/index';
-import { appointments, services, staffTimeOff, users } from '$lib/server/db/schema';
+import { appointments, clients, services, staffTimeOff, users } from '$lib/server/db/schema';
 import { eq, asc, sql, and } from 'drizzle-orm';
 import { appointmentStaffScope } from '$lib/server/appointment-scope';
+import { formatTimeKey } from '$lib/server/scheduling';
 import type { PageServerLoad } from './$types';
 
 export const load: PageServerLoad = async ({ locals }) => {
@@ -19,10 +20,10 @@ export const load: PageServerLoad = async ({ locals }) => {
       id: appointments.id,
       date: appointments.date,
       timeSlot: appointments.timeSlot,
-      clientName: appointments.clientName,
+      clientName: sql<string>`COALESCE(${clients.name}, ${appointments.clientName})`,
       serviceName: services.name,
       duration: services.duration,
-      clientPhone: appointments.clientPhone,
+      clientPhone: sql<string | null>`CASE WHEN ${clients.id} IS NOT NULL THEN ${clients.phone} ELSE ${appointments.clientPhone} END`,
       barberName: users.displayName,
       staffId: appointments.staffId,
       status: appointments.status
@@ -30,6 +31,7 @@ export const load: PageServerLoad = async ({ locals }) => {
     .from(appointments)
     .innerJoin(services, eq(appointments.serviceId, services.id))
     .leftJoin(users, eq(appointments.staffId, users.id))
+    .leftJoin(clients, eq(appointments.clientId, clients.id))
     .where(staffScope ? and(sql`${appointments.date} = ${today}`, staffScope) : sql`${appointments.date} = ${today}`)
     .orderBy(asc(appointments.timeSlot));
 
@@ -38,10 +40,10 @@ export const load: PageServerLoad = async ({ locals }) => {
       id: appointments.id,
       date: appointments.date,
       timeSlot: appointments.timeSlot,
-      clientName: appointments.clientName,
+      clientName: sql<string>`COALESCE(${clients.name}, ${appointments.clientName})`,
       serviceName: services.name,
       duration: services.duration,
-      clientPhone: appointments.clientPhone,
+      clientPhone: sql<string | null>`CASE WHEN ${clients.id} IS NOT NULL THEN ${clients.phone} ELSE ${appointments.clientPhone} END`,
       barberName: users.displayName,
       staffId: appointments.staffId,
       status: appointments.status
@@ -49,6 +51,7 @@ export const load: PageServerLoad = async ({ locals }) => {
     .from(appointments)
     .innerJoin(services, eq(appointments.serviceId, services.id))
     .leftJoin(users, eq(appointments.staffId, users.id))
+    .leftJoin(clients, eq(appointments.clientId, clients.id))
     .where(
       staffScope
         ? and(sql`${appointments.date} BETWEEN ${today} AND ${weekFromNow}`, staffScope)
@@ -92,6 +95,8 @@ export const load: PageServerLoad = async ({ locals }) => {
       staffId: staffTimeOff.staffId,
       startDate: staffTimeOff.startDate,
       endDate: staffTimeOff.endDate,
+      startTime: staffTimeOff.startTime,
+      endTime: staffTimeOff.endTime,
       reason: staffTimeOff.reason,
       employeeName: users.displayName
     })
@@ -108,7 +113,9 @@ export const load: PageServerLoad = async ({ locals }) => {
     upcomingTimeOff: upcomingTimeOff.map((entry) => ({
       ...entry,
       startDate: formatDateKey(entry.startDate),
-      endDate: formatDateKey(entry.endDate)
+      endDate: formatDateKey(entry.endDate),
+      startTime: formatTimeKey(entry.startTime),
+      endTime: formatTimeKey(entry.endTime)
     })),
     nextAppointment: weekAppts.find((appt) => appt.status === 'confirmed') ?? null,
     weekAppointments: weekAppts.map((appt) => ({

@@ -1,7 +1,7 @@
 import { and, desc, eq, isNull } from 'drizzle-orm';
 import { db } from '$lib/server/db';
 import { staffTimeOff, users } from '$lib/server/db/schema';
-import { findTimeOffConflicts, formatDateKey } from '$lib/server/scheduling';
+import { findTimeOffConflicts, formatDateKey, formatTimeKey } from '$lib/server/scheduling';
 import type { PageServerLoad } from './$types';
 
 export const load: PageServerLoad = async ({ locals }) => {
@@ -23,11 +23,15 @@ export const load: PageServerLoad = async ({ locals }) => {
   const formatted = await Promise.all(entries.map(async (entry) => {
     const startDate = formatDateKey(entry.startDate);
     const endDate = formatDateKey(entry.endDate);
-    const conflicts = await findTimeOffConflicts(entry.staffId, startDate, endDate);
+    const startTime = formatTimeKey(entry.startTime);
+    const endTime = formatTimeKey(entry.endTime);
+    const conflicts = await findTimeOffConflicts(entry.staffId, startDate, endDate, { startTime, endTime });
     return {
       ...entry,
       startDate,
       endDate,
+      startTime,
+      endTime,
       employeeName: names.get(entry.staffId) || 'Onbekende medewerker',
       conflictCount: conflicts.length,
       conflicts,

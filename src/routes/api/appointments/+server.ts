@@ -6,6 +6,7 @@ import { sendBookingNotification } from '$lib/server/mail/sendBookingNotificatio
 import { rateLimit, getClientIp } from '$lib/server/rateLimit';
 import { PUBLIC_SITE_URL } from '$env/static/public';
 import { SchedulingError, validateAppointmentConfiguration } from '$lib/server/scheduling';
+import { resolveOrCreateClientForAppointment } from '$lib/server/clients';
 import type { RequestHandler } from './$types';
 
 // Public booking endpoint: 10 attempts / minute / IP.
@@ -74,14 +75,21 @@ export const POST: RequestHandler = async ({ request }) => {
         timeSlot,
         addOnIds
       }, { enforceBookingWindow: true });
+      // Public bookings never trust a caller-supplied clientId; always link by email/phone.
+      const linkedClient = await resolveOrCreateClientForAppointment(tx, {
+        clientName,
+        clientEmail,
+        clientPhone
+      });
       const insertResult = await tx.insert(appointments).values({
         serviceId,
         staffId: configuration.resolvedStaffId,
+        clientId: linkedClient.clientId,
         date: configuration.appointmentDate,
         timeSlot,
-        clientName,
-        clientEmail,
-        clientPhone: clientPhone || null,
+        clientName: linkedClient.clientName,
+        clientEmail: linkedClient.clientEmail,
+        clientPhone: linkedClient.clientPhone,
         notes: notes || null
       });
 
@@ -118,6 +126,13 @@ export const POST: RequestHandler = async ({ request }) => {
   // Send confirmation email after the booking has been persisted.
   // Email failures are logged but never fail the booking itself.
   try {
+    const addOnTotalPrice = created.addOns.reduce(
+      (sum, addOn) => sum + Number.parseFloat(addOn.price || '0'),
+      Number.parseFloat(created.service.price || '0')
+    );
+    const totalPrice = Number.isFinite(addOnTotalPrice) ? addOnTotalPrice : created.service.price;
+    const mappedAddOns = created.addOns.map((addOn) => ({ name: addOn.name, price: addOn.price }));
+
     const mailResult = await sendBookingConfirmation({
       to: clientEmail,
       clientName,
@@ -125,12 +140,12 @@ export const POST: RequestHandler = async ({ request }) => {
       barberName: created.barberName,
       date,
       time: timeSlot,
-      duration: created.service.duration,
-      price: created.service.price,
+      duration: created.totalDuration,
+      price: totalPrice,
       notes: notes || null,
       siteUrl: PUBLIC_SITE_URL || 'https://cyrusbarbershop.nl',
       appointmentId,
-      addOns: created.addOns.map((addOn) => ({ name: addOn.name, price: addOn.price }))
+      addOns: mappedAddOns
     });
 
     if (!mailResult.ok) {
@@ -139,10 +154,6 @@ export const POST: RequestHandler = async ({ request }) => {
 
     // Notify the shop owner about the new booking. Independent of the
     // customer confirmation — a failure here never affects the booking.
-    const addOnTotalPrice = created.addOns.reduce(
-      (sum, addOn) => sum + Number.parseFloat(addOn.price || '0'),
-      Number.parseFloat(created.service.price || '0')
-    );
     const notifyResult = await sendBookingNotification({
       clientName,
       clientEmail,
@@ -152,11 +163,12 @@ export const POST: RequestHandler = async ({ request }) => {
       date,
       time: timeSlot,
       duration: created.totalDuration,
-      price: Number.isFinite(addOnTotalPrice) ? addOnTotalPrice : created.service.price,
+      price: totalPrice,
       notes: notes || null,
       siteUrl: PUBLIC_SITE_URL || 'https://cyrusbarbershop.nl',
       appointmentId,
-      addOns: created.addOns.map((addOn) => ({ name: addOn.name, price: addOn.price }))
+      addOns: mappedAddOns,
+      source: 'website'
     });
 
     if (!notifyResult.ok) {

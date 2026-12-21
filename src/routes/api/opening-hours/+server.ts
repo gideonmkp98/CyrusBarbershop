@@ -1,12 +1,14 @@
-import { db } from '$lib/server/db/index';
-import { openingHours } from '$lib/server/db/schema';
+import { getOpeningHoursAndClosures } from '$lib/server/shop-info';
 import type { RequestHandler } from './$types';
 
-// GET: Load all opening hours (public endpoint)
+// GET: Load all opening hours and upcoming shop closures (public endpoint)
 export const GET: RequestHandler = async () => {
-  const hours = await db.select().from(openingHours).orderBy(openingHours.dayOfWeek);
+  const data = await getOpeningHoursAndClosures();
 
-  return new Response(JSON.stringify({ hours }), {
-    headers: { 'Content-Type': 'application/json' }
+  return new Response(JSON.stringify(data), {
+    headers: {
+      'Content-Type': 'application/json',
+      'Cache-Control': 'public, max-age=300'
+    }
   });
 };
